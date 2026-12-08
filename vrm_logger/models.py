@@ -3,6 +3,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+def normalize_display_unit(unit: str) -> str:
+    key = unit.strip().lower()
+    if key in ("v", "volts"):
+        return "Volts"
+    if key in ("emu", "moment"):
+        return "Moment"
+    raise ValueError(f"Unknown display unit: {unit!r}")
+
+
 @dataclass(slots=True)
 class CalibrationFactors:
     x: float

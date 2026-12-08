@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import argparse
 import csv
 import sys
 import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from queue import Queue
 
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -30,8 +34,17 @@ def _assets_dir() -> Path:
 
 _bootstrap_common_imports()
 
+from .archive import archive_and_commit
 from .config import AppConfig, _auto_find_ini, load_config, read_calibration_from_ini, save_config
-from .models import MeasurementSample
+from .designs import DesignHooks, DesignSpec, get_design, resolve_design, resolve_theme
+from .designs.umn_soft import (
+    current_theme as current_umn_theme,
+    restore_workspace_layout,
+    save_workspace_layout,
+    switch_workspace_view,
+)
+from .history_view import HistoryView
+from .models import MeasurementSample, normalize_display_unit
 from .session_manifest import load_handoff_context, write_vrm_output_manifest
 from .squid_serial import SimulatedSquidClient, SquidCommunicationError, SquidSerialClient
 from rapidpy_common.ui import apply_liquid_glass_theme, apply_window_bounds_guard, set_app_icon, workspace_window_size
@@ -138,21 +151,46 @@ class AcquisitionWorker(QtCore.QObject):
         self._stop_event.set()  # wake the interruptible sleep immediately
 
 
+def _run_archive_jobs(jobs: Queue[tuple[Path, str] | None], report: Callable[[str], None]) -> None:
+    while (job := jobs.get()) is not None:
+        message = archive_and_commit(*job)
+        try:
+            report(message)
+        except RuntimeError:
+            pass  # The window may have been destroyed after the shutdown timeout.
+
+
 class MainWindow(QtWidgets.QMainWindow):
     MAX_POINTS = 2500
+    _archive_result = QtCore.Signal(str)
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        design: DesignSpec | int | str | None = None,
+        theme: str | None = None,
+        force_simulated: bool = False,
+        persist_layout: bool = True,
+    ) -> None:
         super().__init__()
+        self._design: DesignSpec | None = get_design(design)
+        self._initial_theme: str | None = theme
+        self._persist_layout: bool = bool(persist_layout)
+        self._design_hooks: DesignHooks | None = None
+        self.history_view: HistoryView | None = None
+        self._active_view: str = "live"
+        self._closing: bool = False
         self.setWindowTitle("RapidPy VRM Logger")
-        compact_font = QtGui.QFont(self.font())
-        compact_size = compact_font.pointSizeF()
-        if compact_size > 0:
-            compact_font.setPointSizeF(max(8.0, compact_size - 1.5))
-            self.setFont(compact_font)
+        if self._design is None:
+            compact_font = QtGui.QFont(self.font())
+            compact_size = compact_font.pointSizeF()
+            if compact_size > 0:
+                compact_font.setPointSizeF(max(8.0, compact_size - 1.5))
+                self.setFont(compact_font)
         self._assets_dir = _assets_dir()
 
         self._handoff = load_handoff_context()
-        self._simulated = self._handoff.get("nocomm") is True
+        self._simulated = force_simulated or (self._handoff.get("nocomm") is True)
         self._client: SquidSerialClient | SimulatedSquidClient | None = None
         if self._simulated:
             self.setWindowTitle("RapidPy VRM Logger — Simulated")
@@ -165,11 +203,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self._csv_handle = None
         self._csv_writer = None
         self._session_record: dict[str, object] | None = None
+        self._archive_jobs: Queue[tuple[Path, str] | None] = Queue()
+        self._archive_thread: threading.Thread | None = None
+        self._archive_result.connect(self._append_console, QtCore.Qt.ConnectionType.QueuedConnection)
 
         self._baseline_raw: tuple[float, float, float] | None = None
         self._session_start_epoch: float = 0.0
 
         self._time = deque(maxlen=self.MAX_POINTS)
+        # These buffers always hold baseline-subtracted volts.
         self._x_vals = deque(maxlen=self.MAX_POINTS)
         self._y_vals = deque(maxlen=self.MAX_POINTS)
         self._z_vals = deque(maxlen=self.MAX_POINTS)
@@ -177,6 +219,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_ui()
         self._apply_style()
         self._load_into_widgets()
+        self.unit_combo.currentTextChanged.connect(self._refresh_plot_units)
+        for spin in (self.cal_x, self.cal_y, self.cal_z, self.range_fact_spin):
+            spin.valueChanged.connect(self._refresh_plot_units)
+        self._refresh_plot_units()
+        self._mount_history_view()
         if self._simulated or self._client is None:
             for widget in (self.port_combo, self.refresh_btn, self.connect_btn, self.disconnect_btn):
                 widget.setEnabled(False)
@@ -188,10 +235,94 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # resize() must come after _build_ui() so it isn't overridden by
         # the window's computed minimum size hint during the first show.
-        self.setMinimumSize(1160, 760)
-        self.resize(1320, 864)
+        if self._design is not None:
+            self.setMinimumSize(960, 640)
+            self.resize(1320, 840)
+            if self._design.slug == "umn_soft" and self._persist_layout:
+                restore_workspace_layout(self)
+                if self.isMaximized() or self.isFullScreen():
+                    self.showNormal()
+                screen = QtWidgets.QApplication.primaryScreen()
+                if screen is not None:
+                    avail = screen.availableGeometry()
+                    max_w, max_h = workspace_window_size(avail, (self.width(), self.height()))
+                    if self.width() > max_w or self.height() > max_h:
+                        self.resize(max_w, max_h)
+        else:
+            self.setMinimumSize(1160, 760)
+            self.resize(1320, 864)
+
+    @property
+    def active_view(self) -> str:
+        return self._active_view
+
+    def _history_root_dir(self) -> Path:
+        raw = self.file_edit.text().strip() if hasattr(self, "file_edit") else ""
+        if not raw:
+            raw = (self._config.output_file or "").strip()
+        if not raw:
+            return Path.cwd()
+        path = Path(raw)
+        if path.exists() and path.is_dir():
+            return path
+        parent = path.parent
+        if str(parent) in ("", "."):
+            return Path.cwd()
+        return parent
+
+    def _mount_history_view(self) -> None:
+        if (
+            self._design is None
+            or self._design.slug != "umn_soft"
+            or not hasattr(self, "_view_stack")
+        ):
+            return
+        self.history_view = HistoryView(
+            self._history_root_dir(),
+            self._config.archive_dir,
+            theme=current_umn_theme(self),
+            include_simulated=self._simulated,
+            show_theme_toggle=False,
+            show_header_bar=False,
+            auto_refresh=False,
+            persist_layout=False,
+            persist_mode=self._persist_layout,
+            current_calibration=self._current_calibration,
+            parent=self._view_stack,
+        )
+        self.history_view.set_display_unit(self.display_unit())
+        self.history_view.unit_combo.currentTextChanged.connect(self.set_display_unit)
+        self._view_stack.addWidget(self.history_view)
+
+    def set_display_unit(self, unit: str) -> None:
+        self.unit_combo.setCurrentText(normalize_display_unit(unit))
+
+    def display_unit(self) -> str:
+        return self.unit_combo.currentText()
+
+    def set_active_view(self, view_name: str) -> None:
+        if self.history_view is None or not hasattr(self, "_view_stack"):
+            return
+        selected = switch_workspace_view(self, view_name)
+        self._active_view = selected
+        if selected == "history":
+            self.history_view.set_root_dir(self._history_root_dir())
+            self.history_view.set_archive_dir(self._config.archive_dir)
+            self.history_view.refresh()
+
+    def _on_session_finalized(self, manifest_path: Path) -> None:
+        if self._design_hooks and self._design_hooks.on_session_finalized:
+            self._design_hooks.on_session_finalized(manifest_path)
+        if self.history_view is not None and not self._closing:
+            self.history_view.set_root_dir(self._history_root_dir())
+            self.history_view.set_archive_dir(self._config.archive_dir)
+            self.history_view.refresh()
 
     def _build_ui(self) -> None:
+        if self._design is not None:
+            self._design_hooks = self._design.build_ui(self, AbsoluteTimeAxis())
+            return
+
         root = QtWidgets.QWidget()
         self.setCentralWidget(root)
 
@@ -442,12 +573,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.browse_btn.clicked.connect(self._pick_output_file)
         self.start_btn.clicked.connect(self._start_logging)
         self.stop_btn.clicked.connect(self._stop_logging)
-        self.unit_combo.currentTextChanged.connect(self._refresh_plot_units)
         self.load_ini_btn.clicked.connect(self._load_ini_calibration)
         self.baseline_btn.clicked.connect(self._take_baseline)
         self.start_btn.setEnabled(False)  # Requires baseline first
 
     def _apply_style(self) -> None:
+        if self._design is not None:
+            self._design.apply_style(self)
+            return
+
         app = QtWidgets.QApplication.instance()
         if app is None:
             return
@@ -535,7 +669,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def _set_status(self, message: str) -> None:
         self.status_label.setText(message)
         self._append_console(message)
+        if self._design_hooks and self._design_hooks.on_status_changed:
+            self._design_hooks.on_status_changed(message)
 
+    @QtCore.Slot(str)
     def _append_console(self, message: str) -> None:
         timestamp = datetime.now().strftime("%H:%M:%S")
         self.console_output.appendPlainText(f"[{timestamp}] {message}")
@@ -555,6 +692,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return
 
         self._set_status(f"Connected to {port} at 1200,N,8,1")
+        if self._design_hooks and self._design_hooks.on_connection_changed:
+            self._design_hooks.on_connection_changed(True)
 
     def _disconnect(self) -> None:
         if self._client is None or self._simulated:
@@ -573,6 +712,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.baseline_z_label.setText("Z: --")
         self.start_btn.setEnabled(False)
         self._set_status("Disconnected")
+        if self._design_hooks and self._design_hooks.on_baseline_updated:
+            self._design_hooks.on_baseline_updated(None, self.unit_combo.currentText())
+        if self._design_hooks and self._design_hooks.on_connection_changed:
+            self._design_hooks.on_connection_changed(False)
 
     def _pick_output_file(self) -> None:
         current = self.file_edit.text().strip() or "vrm_log.csv"
@@ -756,7 +899,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "error": "",
             "interval_s": float(self.interval_spin.value()),
             "spacing_mode": self.spacing_combo.currentText(),
-            "display_unit": self.unit_combo.currentText(),
+            "display_unit": self.display_unit(),
             "baseline_volts": tuple(self._baseline_raw),
             "calibration": {
                 "x": float(self.cal_x.value()),
@@ -772,10 +915,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self._x_vals.clear()
         self._y_vals.clear()
         self._z_vals.clear()
+        self._render_series(self.display_unit(), reset_view=True)
+        for label, axis in zip((self.value_x, self.value_y, self.value_z), "XYZ"):
+            label.setText(f"{axis}: --")
+        if self._design_hooks and self._design_hooks.on_reset_plot:
+            self._design_hooks.on_reset_plot()
 
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.baseline_btn.setEnabled(False)
+        if self._design_hooks and self._design_hooks.on_logging_state_changed:
+            self._design_hooks.on_logging_state_changed(True)
 
         self._thread = QtCore.QThread(self)
         self._worker = AcquisitionWorker(
@@ -811,13 +961,15 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._session_record = None
         try:
+            row_count = int(record["row_count"])
+            provenance = "simulated" if self._simulated else "live_hardware"
             manifest_path = write_vrm_output_manifest(
                 record["output_path"],
                 session_start_epoch=self._session_start_epoch,
                 session_end_epoch=time.time(),
                 session_id=str(record["session_id"]),
                 outcome=str(record["outcome"]),
-                row_count=int(record["row_count"]),
+                row_count=row_count,
                 write_mode=str(record["write_mode"]),
                 interval_s=float(record["interval_s"]),
                 spacing_mode=str(record["spacing_mode"]),
@@ -826,12 +978,36 @@ class MainWindow(QtWidgets.QMainWindow):
                 calibration=record["calibration"],
                 handoff_context=record["handoff_context"],
                 device_port=str(record["device_port"]),
-                provenance="simulated" if self._simulated else "live_hardware",
+                provenance=provenance,
                 error=str(record["error"]),
             )
             self._append_console(f"Finalized VRM session manifest: {manifest_path}")
         except Exception as exc:
             self._append_console(f"VRM session manifest could not be finalized: {exc}")
+            return
+
+        if provenance == "live_hardware" and row_count > 0:
+            try:
+                if archive_dir := self._config.archive_dir.strip():
+                    if self._archive_thread is None:
+                        worker = threading.Thread(
+                            target=_run_archive_jobs,
+                            args=(self._archive_jobs, self._archive_result.emit),
+                            name="VRM archive",
+                            daemon=True,
+                        )
+                        worker.start()
+                        self._archive_thread = worker
+                    self._archive_jobs.put((manifest_path, archive_dir))
+            except Exception as exc:
+                self._append_console(f"VRM auto-archive could not start: {exc}")
+
+        # UI refresh runs last and in isolation: a History refresh failure must
+        # never mask a finalized manifest or skip the auto-archive above.
+        try:
+            self._on_session_finalized(manifest_path)
+        except Exception as exc:
+            self._append_console(f"History refresh after session failed: {exc}")
 
     def _worker_finished(self) -> None:
         # Baseline must be refreshed before the next logging run.
@@ -842,6 +1018,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.baseline_btn.setEnabled(True)
         self.start_btn.setEnabled(False)  # Disabled until fresh baseline taken
         self.stop_btn.setEnabled(False)
+        if self._design_hooks and self._design_hooks.on_baseline_updated:
+            self._design_hooks.on_baseline_updated(None, self.unit_combo.currentText())
+        if self._design_hooks and self._design_hooks.on_logging_state_changed:
+            self._design_hooks.on_logging_state_changed(False)
 
         if self._csv_handle is not None:
             self._csv_handle.close()
@@ -852,43 +1032,62 @@ class MainWindow(QtWidgets.QMainWindow):
         self._worker = None
         self._thread = None
 
+    def _current_calibration(self) -> tuple[float, float, float, float]:
+        return (
+            self.cal_x.value(), self.cal_y.value(), self.cal_z.value(), self.range_fact_spin.value()
+        )
+
     def _display_values(
         self, x: float, y: float, z: float, unit: str
     ) -> tuple[float, float, float]:
         if unit == "Moment":
-            rf = self.range_fact_spin.value()
-            x = x * self.cal_x.value() * rf
-            y = y * self.cal_y.value() * rf
-            z = z * self.cal_z.value() * rf
-            suffix = "emu"
-        else:
-            suffix = "V"
+            cx, cy, cz, rf = self._current_calibration()
+            return x * cx * rf, y * cy * rf, z * cz * rf
+        return x, y, z
 
+    def _update_value_labels(self, x: float, y: float, z: float, unit: str) -> None:
+        suffix = "emu" if unit == "Moment" else "V"
         self.value_x.setText(f"X: {x:+.6g} {suffix}")
         self.value_y.setText(f"Y: {y:+.6g} {suffix}")
         self.value_z.setText(f"Z: {z:+.6g} {suffix}")
-        return x, y, z
+
+    def _render_series(self, unit: str, *, reset_view: bool = False) -> None:
+        times = list(self._time)
+        if unit == "Moment":
+            cx, cy, cz, rf = self._current_calibration()
+            xs = [v * cx * rf for v in self._x_vals]
+            ys = [v * cy * rf for v in self._y_vals]
+            zs = [v * cz * rf for v in self._z_vals]
+        else:
+            xs, ys, zs = list(self._x_vals), list(self._y_vals), list(self._z_vals)
+
+        self.curve_x.setData(times, xs)
+        self.curve_y.setData(times, ys)
+        self.curve_z.setData(times, zs)
+        if reset_view and times:
+            view_box = self.plot.getViewBox()
+            view_box.enableAutoRange(x=True, y=True)
+            view_box.updateAutoRange()
+        if self._design_hooks and self._design_hooks.on_series_changed:
+            self._design_hooks.on_series_changed(times, xs, ys, zs, unit, reset_view)
 
     @QtCore.Slot(object)
     def _handle_sample(self, sample: MeasurementSample) -> None:
-        unit = self.unit_combo.currentText()
+        unit = self.display_unit()
         # Subtract baseline (always in volts before any unit conversion)
         bx, by, bz = self._baseline_raw if self._baseline_raw else (0.0, 0.0, 0.0)
-        x_disp, y_disp, z_disp = self._display_values(
-            sample.x_volts - bx,
-            sample.y_volts - by,
-            sample.z_volts - bz,
-            unit,
-        )
+        x, y, z = sample.x_volts - bx, sample.y_volts - by, sample.z_volts - bz
+        x_disp, y_disp, z_disp = self._display_values(x, y, z, unit)
+        self._update_value_labels(x_disp, y_disp, z_disp, unit)
 
         self._time.append(sample.time_s)
-        self._x_vals.append(x_disp)
-        self._y_vals.append(y_disp)
-        self._z_vals.append(z_disp)
+        self._x_vals.append(x)
+        self._y_vals.append(y)
+        self._z_vals.append(z)
 
-        self.curve_x.setData(list(self._time), list(self._x_vals))
-        self.curve_y.setData(list(self._time), list(self._y_vals))
-        self.curve_z.setData(list(self._time), list(self._z_vals))
+        self._render_series(unit)
+        if self._design_hooks and self._design_hooks.on_sample:
+            self._design_hooks.on_sample(sample.time_s, x_disp, y_disp, z_disp, unit)
         # autorange was enabled at startup and stays enabled — no need to re-call per sample
 
         if self._csv_writer is not None:
@@ -928,31 +1127,44 @@ class MainWindow(QtWidgets.QMainWindow):
         self._stop_logging()
 
     def _refresh_plot_units(self) -> None:
-        lbl_style = {"font-size": "13pt", "color": "#615250"}
-        if self.unit_combo.currentText() == "Moment":
+        lbl_style = (
+            dict(self._design_hooks.plot_label_style)
+            if self._design_hooks is not None
+            else {"font-size": "13pt", "color": "#615250"}
+        )
+        unit = self.display_unit()
+        if unit == "Moment":
             self.plot.setLabel("left", "Moment (emu)", **lbl_style)
         else:
             self.plot.setLabel("left", "Voltage (V)", **lbl_style)
         self._update_baseline_labels()
+        if self._design_hooks and self._design_hooks.on_units_changed:
+            self._design_hooks.on_units_changed(unit)
+        QtWidgets.QToolTip.hideText()
+        self._render_series(unit, reset_view=True)
+        if self._time:
+            x, y, z = self._display_values(
+                self._x_vals[-1], self._y_vals[-1], self._z_vals[-1], unit
+            )
+            self._update_value_labels(x, y, z, unit)
+        if self.history_view is not None:
+            if self.history_view.display_unit() != unit:
+                self.history_view.set_display_unit(unit)
+            else:
+                self.history_view.refresh_current_calibration()
 
     def _update_baseline_labels(self) -> None:
         """Redisplay baseline in whichever unit is currently selected."""
         if self._baseline_raw is None:
             return
-        x, y, z = self._baseline_raw
-        unit = self.unit_combo.currentText()
-        if unit == "Moment":
-            rf = self.range_fact_spin.value()
-            xd = x * self.cal_x.value() * rf
-            yd = y * self.cal_y.value() * rf
-            zd = z * self.cal_z.value() * rf
-            suffix = "emu"
-        else:
-            xd, yd, zd = x, y, z
-            suffix = "V"
+        unit = self.display_unit()
+        xd, yd, zd = self._display_values(*self._baseline_raw, unit)
+        suffix = "emu" if unit == "Moment" else "V"
         self.baseline_x_label.setText(f"X: {xd:+.6g} {suffix}")
         self.baseline_y_label.setText(f"Y: {yd:+.6g} {suffix}")
         self.baseline_z_label.setText(f"Z: {zd:+.6g} {suffix}")
+        if self._design_hooks and self._design_hooks.on_baseline_updated:
+            self._design_hooks.on_baseline_updated((xd, yd, zd), unit)
 
     def _on_mouse_moved(self, evt: tuple) -> None:
         pos = evt[0]
@@ -972,16 +1184,16 @@ class MainWindow(QtWidgets.QMainWindow):
         if abs(times[idx] - t_cursor) > snap_tol:
             QtWidgets.QToolTip.hideText()
             return
-        xs = list(self._x_vals)
-        ys = list(self._y_vals)
-        zs = list(self._z_vals)
-        unit = self.unit_combo.currentText()
+        unit = self.display_unit()
+        x, y, z = self._display_values(
+            self._x_vals[idx], self._y_vals[idx], self._z_vals[idx], unit
+        )
         suffix = "emu" if unit == "Moment" else "V"
         tip = (
             f"t = {times[idx]:.3f} s\n"
-            f"X: {xs[idx]:+.5g}\n"
-            f"Y: {ys[idx]:+.5g}\n"
-            f"Z: {zs[idx]:+.5g} {suffix}"
+            f"X: {x:+.5g} {suffix}\n"
+            f"Y: {y:+.5g} {suffix}\n"
+            f"Z: {z:+.5g} {suffix}"
         )
         global_pos = self.plot.mapToGlobal(
             self.plot.mapFromScene(pos)
@@ -989,6 +1201,7 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QToolTip.showText(global_pos, tip, self.plot)
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
+        self._closing = True
         if self._worker is not None:
             if self._session_record is not None and self._session_record["outcome"] != "error":
                 self._session_record["outcome"] = "window_closed"
@@ -1001,20 +1214,32 @@ class MainWindow(QtWidgets.QMainWindow):
             self._csv_handle.close()
             self._csv_handle = None
             self._csv_writer = None
-            self._finalize_session()
+        self._finalize_session()
+
+        if self._archive_thread is not None:
+            self._archive_jobs.put(None)
+            self._archive_thread.join(timeout=30)
+            QtCore.QCoreApplication.sendPostedEvents(self, QtCore.QEvent.Type.MetaCall)
+            if self._archive_thread.is_alive():
+                self._append_console("VRM auto-archive is still running after the 30-second shutdown wait.")
+            else:
+                self._archive_thread = None
 
         if self._client is not None and not self._simulated:
             self._client.disconnect()
             self._save_from_widgets()
+        if self._design is not None and self._design.slug == "umn_soft" and self._persist_layout:
+            save_workspace_layout(self)
         event.accept()
 
     def _save_from_widgets(self) -> None:
-        self._config = AppConfig(
+        self._config = replace(
+            self._config,
             port=self.port_combo.currentText().strip(),
             interval_s=self.interval_spin.value(),
             spacing_mode=self.spacing_combo.currentText(),
             output_file=self.file_edit.text().strip(),
-            display_unit=self.unit_combo.currentText(),
+            display_unit=self.display_unit(),
             calibration_x=self.cal_x.value(),
             calibration_y=self.cal_y.value(),
             calibration_z=self.cal_z.value(),
@@ -1025,13 +1250,60 @@ class MainWindow(QtWidgets.QMainWindow):
         save_config(self._config)
 
 
+def _parse_cli_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
+    parser = argparse.ArgumentParser(prog="vrm_logger", add_help=True)
+    parser.add_argument(
+        "--design",
+        default=None,
+        help="Optional UI design proposal (1-6 or slug). Overrides VRM_DESIGN.",
+    )
+    parser.add_argument(
+        "--theme",
+        type=str.lower,
+        choices=("light", "dark"),
+        default=None,
+        help="Optional UI theme for theme-capable designs (light or dark). Overrides VRM_THEME.",
+    )
+    parser.add_argument(
+        "--autostart",
+        action="store_true",
+        help="Connect, take a baseline, and start logging automatically.",
+    )
+    return parser.parse_known_args(argv)
+
+
 def main() -> int:
-    app = QtWidgets.QApplication(sys.argv)
+    cli_args, qt_args = _parse_cli_args(sys.argv[1:])
+    try:
+        selected_design = resolve_design(cli_args.design)
+        selected_theme = (
+            resolve_theme(cli_args.theme, argv=())
+            if selected_design is not None and selected_design.themes
+            else cli_args.theme
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    app = QtWidgets.QApplication([sys.argv[0], *qt_args])
     apply_window_bounds_guard(app)
-    apply_liquid_glass_theme(app)
+    if selected_design is None:
+        apply_liquid_glass_theme(app)
     set_app_icon(app, "vrm_icon.png", _assets_dir())
     pg.setConfigOptions(antialias=True)
-    window = MainWindow()
+    window = MainWindow(design=selected_design, theme=selected_theme)
     set_app_icon(window, "vrm_icon.png", _assets_dir())
     window.show()
+    if cli_args.autostart:
+        # Unattended start: connect to the configured port, take a baseline,
+        # then begin logging, exactly as the Connect / Take Baseline /
+        # Start Logging buttons would.
+        def _autostart() -> None:
+            window._connect()
+            if window._client is not None and window._client.is_connected:
+                window._take_baseline()
+                if window._baseline_raw is not None:
+                    window._start_logging()
+
+        QtCore.QTimer.singleShot(1500, _autostart)
     return app.exec()

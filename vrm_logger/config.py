@@ -23,6 +23,7 @@ class AppConfig:
     range_fact: float = 1e-5
     ini_path: str = ""
     window_geometry: str = ""
+    archive_dir: str = ""
 
     @property
     def factors(self) -> CalibrationFactors:

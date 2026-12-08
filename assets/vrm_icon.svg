@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#963345"/>
+      <stop offset="100%" stop-color="#782031"/>
+    </linearGradient>
+  </defs>
+  <!-- Background rounded square -->
+  <rect x="0" y="0" width="256" height="256" rx="56" ry="56" fill="url(#bg)"/>
+  <rect x="4" y="4" width="248" height="248" rx="52" ry="52" fill="none" stroke="#FBF7F2" stroke-opacity="0.14" stroke-width="3"/>
+
+  <!-- Subtle t=0 vertical reference bar -->
+  <line x1="54" y1="46" x2="54" y2="206" stroke="#FBF7F2" stroke-opacity="0.22" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- Z-axis drift curve (soft gold) -->
+  <path d="M 54 62 C 98 66, 128 110, 206 118" fill="none" stroke="#F2C75C" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="54" cy="62" r="15" fill="#F2C75C"/>
+
+  <!-- Y-axis drift curve (warm off-white) -->
+  <path d="M 54 124 C 102 126, 134 150, 206 154" fill="none" stroke="#FBF7F2" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="54" cy="124" r="15" fill="#FBF7F2"/>
+
+  <!-- X-axis drift curve (muted sage) -->
+  <path d="M 54 186 C 106 186, 138 190, 206 190" fill="none" stroke="#86A68F" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="54" cy="186" r="15" fill="#86A68F"/>
+</svg>

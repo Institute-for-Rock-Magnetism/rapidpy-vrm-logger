@@ -87,19 +87,20 @@ The build script auto-generates icon assets and packages with `assets/vrm_icon.i
 
 ## Icon Assets
 
-You can regenerate icon files any time:
+`assets/vrm_icon.svg` is the source of truth for the VRM Logger icon. Run the generator after editing it.
 
 ```bash
 cd RapidPy/vrm_logger
 python tools/generate_icon.py
 ```
 
-This creates:
+The generator produces the following files.
 
-- `assets/vrm_icon.svg`
-- `assets/vrm_icon.png`
-- `assets/vrm_icon.ico`
+- `assets/vrm_icon.png` (1024 × 1024)
+- `assets/vrm_icon.ico` (16, 20, 24, 32, 40, 48, 64, 128, and 256 px)
 - `assets/vrm_icon.icns` (on macOS when `sips` and `iconutil` are available)
+
+If the SVG is missing, the generator uses `assets/vrm_icon_glyph.png`.
 
 ## Calibration Notes
 
