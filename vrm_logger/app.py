@@ -1026,6 +1026,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 def main() -> int:
+    from rapidpy_common.updates import add_update_button, update_config
+    from .updates import busy_reason
+
     app = QtWidgets.QApplication(sys.argv)
     apply_window_bounds_guard(app)
     apply_liquid_glass_theme(app)
@@ -1034,4 +1037,8 @@ def main() -> int:
     window = MainWindow()
     set_app_icon(window, "vrm_icon.png", _assets_dir())
     window.show()
+    updater = add_update_button(
+        window, update_config(vrm=True), busy_reason=lambda: busy_reason(window), allow_install=False,
+    )
+    updater.start()
     return app.exec()
