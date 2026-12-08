@@ -1273,6 +1273,9 @@ def _parse_cli_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
 
 
 def main() -> int:
+    from rapidpy_common.updates import add_update_button, update_config
+    from .updates import busy_reason
+
     cli_args, qt_args = _parse_cli_args(sys.argv[1:])
     try:
         selected_design = resolve_design(cli_args.design)
@@ -1294,6 +1297,10 @@ def main() -> int:
     window = MainWindow(design=selected_design, theme=selected_theme)
     set_app_icon(window, "vrm_icon.png", _assets_dir())
     window.show()
+    updater = add_update_button(
+        window, update_config(vrm=True), busy_reason=lambda: busy_reason(window), allow_install=False,
+    )
+    updater.start()
     if cli_args.autostart:
         # Unattended start: connect to the configured port, take a baseline,
         # then begin logging, exactly as the Connect / Take Baseline /
