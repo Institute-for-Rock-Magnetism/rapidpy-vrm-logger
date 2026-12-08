@@ -886,8 +886,18 @@ def test_live_unit_toggle_click_combo_sync_and_accessibility(qapp):
         # Existing Display Units combo remains visible in acquisition settings
         assert not win.unit_combo.isHidden()
 
-        # Default starts in Volts
+        # Default AppConfig starts in Moment and toggle reflects it immediately
+        assert win.display_unit() == "Moment"
+        assert emu_btn.isChecked()
+        assert not v_btn.isChecked()
+        assert emu_btn.objectName() == "plotToggleActive"
+        assert v_btn.objectName() == "plotToggleInactive"
+
+        # Clicking the V segment switches to Volts and checks V
+        v_btn.click()
+        qapp.processEvents()
         assert win.display_unit() == "Volts"
+        assert win.unit_combo.currentText() == "Volts"
         assert v_btn.isChecked()
         assert not emu_btn.isChecked()
         assert v_btn.objectName() == "plotToggleActive"
@@ -951,6 +961,13 @@ def test_history_unit_toggle_syncs_with_live_and_combo(qapp):
         assert hv_v.group() is not None
         assert hv_v.group() is hv_emu.group()
         assert hv_v.group().exclusive() is True
+
+        # Start in Volts so the live emu click exercises a real transition
+        win.set_display_unit("Volts")
+        qapp.processEvents()
+        assert hv.display_unit() == "Volts"
+        assert hv_v.isChecked()
+        assert not hv_emu.isChecked()
 
         # Live emu click propagates to History toggle and hidden combo
         win.unit_toggle_moment_btn.click()
