@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from threading import Event
 from typing import Final
 
 import serial
@@ -10,6 +11,23 @@ import serial
 
 class SquidCommunicationError(RuntimeError):
     """Raised when the SQUID serial line fails or returns invalid data."""
+
+
+class SquidReadCancelled(SquidCommunicationError):
+    """Acquisition stopped before a complete sample."""
+
+
+def _check_stop(stop: Event | None) -> None:
+    if stop is not None and stop.is_set():
+        raise SquidReadCancelled("Acquisition stopped.")
+
+
+def _delay(seconds: float, stop: Event | None) -> None:
+    if stop is None:
+        if seconds:
+            time.sleep(seconds)
+    elif stop.wait(seconds):
+        raise SquidReadCancelled("Acquisition stopped.")
 
 
 class SimulatedSquidClient:
@@ -55,7 +73,7 @@ class SquidSerialClient:
         stopbits: float = serial.STOPBITS_ONE,
         timeout: float = 1.0,
     ) -> None:
-        if self.is_connected:
+        if self._serial is not None:
             self.disconnect()
 
         self._serial = serial.Serial(
@@ -64,7 +82,7 @@ class SquidSerialClient:
             bytesize=bytesize,
             parity=parity,
             stopbits=stopbits,
-            timeout=timeout,
+            timeout=min(timeout, 0.1),
             write_timeout=timeout,
         )
         self._serial.reset_input_buffer()
@@ -72,31 +90,40 @@ class SquidSerialClient:
 
     def disconnect(self) -> None:
         if self._serial is not None:
-            try:
-                self._serial.close()
-            finally:
-                self._serial = None
+            self._serial.close()
+            if self._serial.is_open:
+                raise SquidCommunicationError("The SQUID serial port is still open.")
+            self._serial = None
 
     def _require_port(self) -> serial.Serial:
         if self._serial is None or not self._serial.is_open:
             raise SquidCommunicationError("SQUID serial port is not connected.")
         return self._serial
 
-    def _send_command(self, command: str) -> None:
+    def _send_command(self, command: str, stop: Event | None = None) -> None:
+        _check_stop(stop)
         ser = self._require_port()
         ser.rts = True
         ser.reset_output_buffer()
         payload = f"\r{command}\r".encode("ascii")
         if ser.write(payload) != len(payload):
             raise SquidCommunicationError(f"Short SQUID write for {command!r}.")
-        ser.flush()
+        if stop is None:
+            ser.flush()
+        else:
+            deadline = time.monotonic() + 1.0
+            while ser.out_waiting:
+                _delay(0.01, stop)
+                if time.monotonic() >= deadline:
+                    raise SquidCommunicationError("Timed out sending the SQUID command.")
 
-    def _read_response(self, timeout_s: float = 1.0) -> str:
+    def _read_response(self, timeout_s: float = 1.0, *, stop: Event | None = None) -> str:
         ser = self._require_port()
         deadline = time.monotonic() + timeout_s
         chunks = bytearray()
 
         while time.monotonic() < deadline:
+            _check_stop(stop)
             byte = ser.read(1)
             if not byte:
                 continue
@@ -110,10 +137,11 @@ class SquidSerialClient:
             chunks.extend(byte)
         raise SquidCommunicationError("Timed out waiting for a complete SQUID response.")
 
-    def _query_float(self, command: str) -> float:
+    def _query_float(self, command: str, stop: Event | None = None) -> float:
+        _check_stop(stop)
         self._require_port().reset_input_buffer()
-        self._send_command(command)
-        response = self._read_response()
+        self._send_command(command, stop)
+        response = self._read_response(stop=stop)
         match = FLOAT_RE.match(response)
         if not match:
             raise SquidCommunicationError(
@@ -124,27 +152,29 @@ class SquidSerialClient:
             raise SquidCommunicationError(f"Non-finite SQUID response for {command!r}: {response!r}")
         return value
 
-    def _latch_all_axes(self) -> None:
-        self._send_command("ALC")
-        time.sleep(0.10)
-        self._send_command("ALD")
-        time.sleep(0.12)
+    def _latch_all_axes(self, stop: Event | None = None) -> None:
+        self._send_command("ALC", stop)
+        _delay(0.10, stop)
+        self._send_command("ALD", stop)
+        _delay(0.12, stop)
 
-    def read_axis_volts(self, axis: str) -> float:
+    def read_axis_volts(self, axis: str, *, stop: Event | None = None) -> float:
         axis = axis.upper()
-        count = self._query_float(f"{axis}SC")
-        data = self._query_float(f"{axis}SD")
+        count = self._query_float(f"{axis}SC", stop)
+        data = self._query_float(f"{axis}SD", stop)
         return -(data + count)
 
-    def read_xyz_volts(self) -> tuple[float, float, float]:
+    def read_xyz_volts(self, *, stop: Event | None = None) -> tuple[float, float, float]:
         self._require_port()
         delay = float(self.read_delay_s)
         if not math.isfinite(delay) or delay < 0:
             raise SquidCommunicationError("SQUID ReadDelay must be finite and nonnegative.")
-        if delay:
-            time.sleep(delay)
-        self._latch_all_axes()
-        x = self.read_axis_volts("X")
-        y = self.read_axis_volts("Y")
-        z = self.read_axis_volts("Z")
+        _delay(delay, stop)
+        self._latch_all_axes(stop)
+        x = self.read_axis_volts("X", stop=stop)
+        y = self.read_axis_volts("Y", stop=stop)
+        z = self.read_axis_volts("Z", stop=stop)
         return x, y, z
+
+    def read_xyz_cancellable(self, stop: Event) -> tuple[float, float, float]:
+        return self.read_xyz_volts(stop=stop)

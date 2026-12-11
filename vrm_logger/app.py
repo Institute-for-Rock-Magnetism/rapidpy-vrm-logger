@@ -35,7 +35,7 @@ def _assets_dir() -> Path:
 _bootstrap_common_imports()
 
 from .archive import archive_and_commit
-from .config import AppConfig, _auto_find_ini, load_config, read_calibration_from_ini, save_config
+from .config import AppConfig, _auto_find_ini, load_config, read_calibration_from_ini, save_config, stable_calibration_path
 from .designs import DesignHooks, DesignSpec, get_design, resolve_design, resolve_theme
 from .designs.umn_soft import (
     current_theme as current_umn_theme,
@@ -46,7 +46,7 @@ from .designs.umn_soft import (
 from .history_view import HistoryView
 from .models import MeasurementSample, normalize_display_unit
 from .session_manifest import load_handoff_context, write_vrm_output_manifest
-from .squid_serial import SimulatedSquidClient, SquidCommunicationError, SquidSerialClient
+from .squid_serial import SimulatedSquidClient, SquidCommunicationError, SquidReadCancelled, SquidSerialClient
 from rapidpy_common.glass import (
     GLASS,
     apply_glass_shadow,
@@ -61,6 +61,7 @@ from rapidpy_common.ui import (
 )
 from rapidpy_common.resources import asset_directory
 from rapidpy_common.paths import absolute_io_path
+from rapidpy_common.safety_ui import LifecycleRunner, ask_close_unverified
 
 
 _PLOT_AXIS_PEN = "#5F5154"
@@ -418,7 +419,7 @@ class AcquisitionWorker(QtCore.QObject):
     def run(self) -> None:
         started = time.monotonic()
         wait_s = self._interval_s
-        self._stop_event.clear()
+        read_cancellable = getattr(type(self._client), "read_xyz_cancellable", None)
         self.status.emit("Acquisition started.")
 
         while self._running:
@@ -430,11 +431,18 @@ class AcquisitionWorker(QtCore.QObject):
 
             elapsed = time.monotonic() - started
             try:
-                x, y, z = self._client.read_xyz_volts()
+                if read_cancellable is not None:
+                    x, y, z = read_cancellable(self._client, self._stop_event)
+                else:
+                    x, y, z = self._client.read_xyz_volts()
+            except SquidReadCancelled:
+                break
             except (SquidCommunicationError, OSError) as exc:
                 self.failed.emit(str(exc))
                 break
 
+            if self._stop_event.is_set():
+                break
             self.sample_ready.emit(
                 MeasurementSample(
                     time_s=elapsed,
@@ -486,6 +494,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.history_view: HistoryView | None = None
         self._active_view: str = "live"
         self._closing: bool = False
+        self._baseline_stop: threading.Event | None = None
+        self._baseline_autostart = False
+        self._baseline_runner = LifecycleRunner(self)
+        self._baseline_runner.finished.connect(self._baseline_finished)
         self.setWindowTitle("RapidPy VRM Logger")
         if self._design is None:
             self.setObjectName("vrmLoggerWindow")
@@ -1163,7 +1175,6 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._client is not None and not self._simulated and not self._config.ini_path:
             auto_ini = _auto_find_ini()
             if auto_ini is not None:
-                self.ini_path_edit.setText(str(auto_ini))
                 self._apply_ini_calibration(auto_ini)
 
         if self._config.window_geometry:
@@ -1201,7 +1212,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.console_output.appendPlainText(f"[{timestamp}] {message}")
 
     def _connect(self) -> None:
-        if self._client is None or self._simulated or self._thread is not None:
+        if (self._closing or self._client is None or self._simulated
+                or self._thread is not None or self._baseline_stop is not None):
             return
         port = self.port_combo.currentText().strip()
         if not port:
@@ -1221,6 +1233,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _disconnect(self) -> None:
         if self._client is None or self._simulated:
             return
+        if self._baseline_stop is not None:
+            self._set_status("Wait for the baseline reading before disconnecting.")
+            return
         if self._thread is not None:
             QtWidgets.QMessageBox.information(
                 self,
@@ -1228,7 +1243,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 "Stop acquisition before disconnecting.",
             )
             return
-        self._client.disconnect()
+        try:
+            self._client.disconnect()
+        except Exception as exc:
+            self._set_status(f"Could not close the SQUID serial port. {exc}")
+            return
         self._baseline_raw = None
         self.baseline_x_label.setText("X: --")
         self.baseline_y_label.setText("Y: --")
@@ -1251,8 +1270,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if path:
             self.file_edit.setText(path)
 
-    def _take_baseline(self) -> None:
+    @QtCore.Slot()
+    def _take_baseline(self, *, start_logging: bool = False) -> None:
         """Take a single SQUID reading and store it as the baseline."""
+        if self._closing or self._baseline_stop is not None:
+            return
         if self._client is None or not self._client.is_connected:
             QtWidgets.QMessageBox.warning(self, "Not Connected", "Connect to SQUID serial port first.")
             return
@@ -1262,27 +1284,46 @@ class MainWindow(QtWidgets.QMainWindow):
             return
 
         self.baseline_btn.setEnabled(False)
+        self.start_btn.setEnabled(False)
         self._set_status("Taking baseline reading…")
-        QtWidgets.QApplication.processEvents()
+        self._baseline_autostart = start_logging
+        client = self._client
+        if not self._simulated:
+            client.read_delay_s = self.read_delay_spin.value()
+            read_cancellable = getattr(type(client), "read_xyz_cancellable", None)
+            if read_cancellable is not None:
+                stop = self._baseline_stop = threading.Event()
+                self._baseline_runner.start(lambda: read_cancellable(client, stop))
+                return
         try:
-            if self._simulated:
-                x, y, z = self._client.take_baseline()
-            else:
-                self._client.read_delay_s = self.read_delay_spin.value()
-                x, y, z = self._client.read_xyz_volts()
+            result = client.take_baseline() if self._simulated else client.read_xyz_volts()
         except Exception as exc:
-            self._set_status(f"Baseline error: {exc}")
-            self.baseline_btn.setEnabled(True)
-            return
+            result = exc
+        self._baseline_finished(result)
 
+    @QtCore.Slot(object)
+    def _baseline_finished(self, result) -> None:
+        self._baseline_stop = None
+        self.baseline_btn.setEnabled(True)
+        if self._closing:
+            self.start_btn.setEnabled(self._baseline_raw is not None)
+            self._closing = False
+            self.close()
+            return
+        if isinstance(result, Exception):
+            self._set_status(f"Baseline error: {result}")
+            self.start_btn.setEnabled(self._baseline_raw is not None)
+            return
+        x, y, z = result
         self._baseline_raw = (x, y, z)
         self._update_baseline_labels()
         unit = self.unit_combo.currentText()
         self._set_status(
             f"Baseline taken — X:{x:+.4g}  Y:{y:+.4g}  Z:{z:+.4g} V  (displayed in {unit})"
         )
-        self.baseline_btn.setEnabled(True)
         self.start_btn.setEnabled(True)
+        if self._baseline_autostart:
+            self._start_logging()
 
     def _load_ini_calibration(self) -> None:
         """Browse for (or use existing) INI path and load calibration."""
@@ -1302,6 +1343,12 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, "INI Load Failed",
                 f"Could not read [MagnetometerCalibration] from:\n{ini_path}")
             return
+        try:
+            ini_path = stable_calibration_path(ini_path)
+        except OSError as exc:
+            self._set_status(f"Could not save the bundled calibration file. {exc}")
+            return
+        self.ini_path_edit.setText(str(ini_path))
         xcal, ycal, zcal, rfact = result
         self.cal_x.setValue(xcal)
         self.cal_y.setValue(ycal)
@@ -1312,7 +1359,7 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
     def _start_logging(self) -> None:
-        if self._thread is not None:
+        if self._closing or self._thread is not None or self._baseline_stop is not None:
             return
         if self._client is None or not self._client.is_connected:
             QtWidgets.QMessageBox.warning(self, "Not Connected", "Connect to SQUID serial first.")
@@ -1466,7 +1513,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._worker.sample_ready.connect(self._handle_sample)
         self._worker.failed.connect(self._handle_worker_error)
         self._worker.status.connect(self._set_status)
-        self._worker.finished.connect(self._thread.quit)
+        self._worker.finished.connect(self._thread.quit, QtCore.Qt.ConnectionType.DirectConnection)
         self._thread.finished.connect(self._worker.deleteLater)
         self._thread.finished.connect(self._worker_finished)
         self._thread.finished.connect(self._thread.deleteLater)
@@ -1559,6 +1606,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._worker = None
         self._thread = None
+        if self._closing:
+            self._closing = False
+            self.close()
 
     def _current_calibration(self) -> tuple[float, float, float, float]:
         return (
@@ -1729,14 +1779,44 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QToolTip.showText(global_pos, tip, self.plot)
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:  # noqa: N802
+        if self._closing:
+            event.ignore()
+            return
         self._closing = True
+        if self._baseline_stop is not None:
+            self._baseline_stop.set()
+            self._set_status("Stopping the baseline reading before closing the serial port.")
+            event.ignore()
+            return
         if self._worker is not None:
             if self._session_record is not None and self._session_record["outcome"] != "error":
                 self._session_record["outcome"] = "window_closed"
             self._worker.stop()
-            while self._thread is not None and self._thread.isRunning():
-                QtWidgets.QApplication.processEvents()
-                time.sleep(0.02)
+            self._thread.wait(1500)
+            self._set_status("Stopping acquisition before closing the serial port.")
+            # Let queued sample and finished signals finalize the log in order.
+            # The finished callback closes the window after the worker exits.
+            event.ignore()
+            return
+
+        if self._client is not None and not self._simulated:
+            while True:
+                try:
+                    self._client.disconnect()
+                except Exception as exc:
+                    message = f"Could not close the SQUID serial port. {exc}"
+                    self._set_status(message)
+                    choice = ask_close_unverified(self, message)
+                    if choice == "retry":
+                        continue
+                    if choice != "close_anyway":
+                        self._closing = False
+                        event.ignore()
+                        return
+                else:
+                    self._set_status("SQUID serial port closed.")
+                break
+            self._save_from_widgets()
 
         if self._csv_handle is not None:
             self._csv_handle.close()
@@ -1753,14 +1833,17 @@ class MainWindow(QtWidgets.QMainWindow):
             else:
                 self._archive_thread = None
 
-        if self._client is not None and not self._simulated:
-            self._client.disconnect()
-            self._save_from_widgets()
         if self._design is not None and self._design.slug == "umn_soft" and self._persist_layout:
             save_workspace_layout(self)
         event.accept()
 
     def _save_from_widgets(self) -> None:
+        ini_text = self.ini_path_edit.text().strip()
+        try:
+            ini_path = str(stable_calibration_path(Path(ini_text))) if ini_text else ""
+        except OSError as exc:
+            self._append_console(f"Could not save the bundled calibration path: {exc}")
+            ini_path = ""
         self._config = replace(
             self._config,
             port=self.port_combo.currentText().strip(),
@@ -1773,7 +1856,7 @@ class MainWindow(QtWidgets.QMainWindow):
             calibration_y=self.cal_y.value(),
             calibration_z=self.cal_z.value(),
             range_fact=self.range_fact_spin.value(),
-            ini_path=self.ini_path_edit.text().strip(),
+            ini_path=ini_path,
             window_geometry=self.saveGeometry().toHex().data().decode("ascii"),
         )
         save_config(self._config)
@@ -1837,9 +1920,7 @@ def main() -> int:
         def _autostart() -> None:
             window._connect()
             if window._client is not None and window._client.is_connected:
-                window._take_baseline()
-                if window._baseline_raw is not None:
-                    window._start_logging()
+                window._take_baseline(start_logging=True)
 
         QtCore.QTimer.singleShot(1500, _autostart)
     return app.exec()

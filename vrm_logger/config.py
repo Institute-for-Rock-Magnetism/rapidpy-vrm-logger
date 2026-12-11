@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from rapidpy_common.paths import station_data_directory
 
 from .models import CalibrationFactors
 
@@ -73,11 +78,33 @@ def _auto_find_ini() -> Path | None:
     # Look in VB6/ sibling of the repo root (4 levels up from this file:
     # vrm_logger/vrm_logger/config.py → vrm_logger → RapidPy → repo root)
     here = Path(__file__).resolve()
-    for depth in range(2, 6):
-        candidate = here.parents[depth] / "VB6" / "Paleomag_v3.INI"
+    bundle = getattr(sys, "_MEIPASS", None)
+    roots = ([Path(bundle)] if bundle else []) + list(here.parents[2:6])
+    for root in roots:
+        candidate = root / "VB6" / "Paleomag_v3.INI"
         if candidate.exists():
             return candidate
     return None
+
+
+def stable_calibration_path(path: Path) -> Path:
+    bundle = getattr(sys, "_MEIPASS", None)
+    if not bundle or not path.resolve().is_relative_to(Path(bundle).resolve()):
+        return path
+    destination = station_data_directory("vrm", "calibration") / path.name
+    data = path.read_bytes()
+    if destination.is_file() and destination.read_bytes() == data:
+        return destination
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=destination.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(data)
+        os.replace(temporary, destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return destination
 
 
 def read_calibration_from_ini(
