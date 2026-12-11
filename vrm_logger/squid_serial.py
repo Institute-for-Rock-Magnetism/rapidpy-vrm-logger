@@ -83,8 +83,11 @@ class SquidSerialClient:
 
     def _send_command(self, command: str) -> None:
         ser = self._require_port()
-        payload = f"\r{command}\r".encode("ascii", errors="ignore")
-        ser.write(payload)
+        ser.rts = True
+        ser.reset_output_buffer()
+        payload = f"\r{command}\r".encode("ascii")
+        if ser.write(payload) != len(payload):
+            raise SquidCommunicationError(f"Short SQUID write for {command!r}.")
         ser.flush()
 
     def _read_response(self, timeout_s: float = 1.0) -> str:
@@ -97,23 +100,28 @@ class SquidSerialClient:
             if not byte:
                 continue
             if byte == b"\r":
-                break
+                if not chunks:
+                    break
+                try:
+                    return chunks.decode("ascii").strip()
+                except UnicodeDecodeError as exc:
+                    raise SquidCommunicationError("SQUID response is not ASCII.") from exc
             chunks.extend(byte)
-
-        if not chunks:
-            raise SquidCommunicationError("Timed out waiting for SQUID response.")
-
-        return chunks.decode("ascii", errors="ignore").strip()
+        raise SquidCommunicationError("Timed out waiting for a complete SQUID response.")
 
     def _query_float(self, command: str) -> float:
+        self._require_port().reset_input_buffer()
         self._send_command(command)
         response = self._read_response()
-        match = FLOAT_RE.search(response)
+        match = FLOAT_RE.match(response)
         if not match:
             raise SquidCommunicationError(
                 f"No numeric value in SQUID response for {command!r}: {response!r}"
             )
-        return float(match.group(0))
+        value = float(match.group(0))
+        if not math.isfinite(value):
+            raise SquidCommunicationError(f"Non-finite SQUID response for {command!r}: {response!r}")
+        return value
 
     def _latch_all_axes(self) -> None:
         self._send_command("ALC")
