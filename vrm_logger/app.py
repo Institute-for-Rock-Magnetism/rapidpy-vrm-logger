@@ -385,6 +385,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.interval_spin.setDecimals(3)
         self.interval_spin.setSuffix(" s")
 
+        self.read_delay_spin = QtWidgets.QDoubleSpinBox()
+        self.read_delay_spin.setRange(0.0, 60.0)
+        self.read_delay_spin.setDecimals(3)
+        self.read_delay_spin.setSuffix(" s")
+        self.read_delay_spin.setEnabled(not self._simulated)
+
         self.spacing_combo = QtWidgets.QComboBox()
         self.spacing_combo.addItems(["Linear", "Log"])
 
@@ -437,6 +443,7 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow("Connection", conn_row)
 
         form.addRow("Interval", self.interval_spin)
+        form.addRow("SQUID settle per reading", self.read_delay_spin)
         form.addRow("Step Scale", self.spacing_combo)
         form.addRow("Display Units", self.unit_combo)
         form.addRow("X Calibration", self.cal_x)
@@ -623,6 +630,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _load_into_widgets(self) -> None:
         self._refresh_ports()
         self.interval_spin.setValue(self._config.interval_s)
+        self.read_delay_spin.setValue(self._config.read_delay_s)
         self.spacing_combo.setCurrentText(self._config.spacing_mode)
         self.unit_combo.setCurrentText(self._config.display_unit)
         self.cal_x.setValue(self._config.calibration_x)
@@ -745,6 +753,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if self._simulated:
                 x, y, z = self._client.take_baseline()
             else:
+                self._client.read_delay_s = self.read_delay_spin.value()
                 x, y, z = self._client.read_xyz_volts()
         except Exception as exc:
             self._set_status(f"Baseline error: {exc}")
@@ -924,6 +933,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.start_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.baseline_btn.setEnabled(False)
+        self.read_delay_spin.setEnabled(False)
+        if not self._simulated:
+            self._client.read_delay_s = self.read_delay_spin.value()
         if self._design_hooks and self._design_hooks.on_logging_state_changed:
             self._design_hooks.on_logging_state_changed(True)
 
@@ -1010,6 +1022,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._append_console(f"History refresh after session failed: {exc}")
 
     def _worker_finished(self) -> None:
+        self.read_delay_spin.setEnabled(not self._simulated)
         # Baseline must be refreshed before the next logging run.
         self._baseline_raw = None
         self.baseline_x_label.setText("X: -- (take new baseline)")
@@ -1237,6 +1250,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._config,
             port=self.port_combo.currentText().strip(),
             interval_s=self.interval_spin.value(),
+            read_delay_s=self.read_delay_spin.value(),
             spacing_mode=self.spacing_combo.currentText(),
             output_file=self.file_edit.text().strip(),
             display_unit=self.display_unit(),

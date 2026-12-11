@@ -24,6 +24,7 @@ class AppConfig:
     ini_path: str = ""
     window_geometry: str = ""
     archive_dir: str = ""
+    read_delay_s: float = 1.0
 
     @property
     def factors(self) -> CalibrationFactors:

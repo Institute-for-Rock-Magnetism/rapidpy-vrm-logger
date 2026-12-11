@@ -38,8 +38,9 @@ FLOAT_RE: Final[re.Pattern[str]] = re.compile(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
 
 
 class SquidSerialClient:
-    def __init__(self) -> None:
+    def __init__(self, *, read_delay_s: float = 1.0) -> None:
         self._serial: serial.Serial | None = None
+        self.read_delay_s = read_delay_s
 
     @property
     def is_connected(self) -> bool:
@@ -136,6 +137,12 @@ class SquidSerialClient:
         return -(data + count)
 
     def read_xyz_volts(self) -> tuple[float, float, float]:
+        self._require_port()
+        delay = float(self.read_delay_s)
+        if not math.isfinite(delay) or delay < 0:
+            raise SquidCommunicationError("SQUID ReadDelay must be finite and nonnegative.")
+        if delay:
+            time.sleep(delay)
         self._latch_all_axes()
         x = self.read_axis_volts("X")
         y = self.read_axis_volts("Y")
