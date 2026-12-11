@@ -47,9 +47,315 @@ from .history_view import HistoryView
 from .models import MeasurementSample, normalize_display_unit
 from .session_manifest import load_handoff_context, write_vrm_output_manifest
 from .squid_serial import SimulatedSquidClient, SquidCommunicationError, SquidSerialClient
-from rapidpy_common.ui import apply_liquid_glass_theme, apply_window_bounds_guard, set_app_icon, workspace_window_size
+from rapidpy_common.glass import (
+    GLASS,
+    apply_glass_shadow,
+    apply_glassmorphism_theme,
+    install_glass_shell,
+)
+from rapidpy_common.ui import (
+    apply_window_bounds_guard,
+    load_app_icon,
+    set_app_icon,
+    workspace_window_size,
+)
 from rapidpy_common.resources import asset_directory
 from rapidpy_common.paths import absolute_io_path
+
+
+_PLOT_AXIS_PEN = "#5F5154"
+_PLOT_INK = "#261E21"
+_TRACE_COLORS: tuple[str, str, str] = ("#7A0219", "#B7791F", "#0F766E")
+
+
+VRM_GLASS_QSS = f"""
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QFrame#glassHeader {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.90), stop:1 rgba(255, 250, 248, 0.74));
+    border: 1px solid rgba(122, 2, 25, 0.20);
+    border-radius: 16px;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#glassHeaderTitle {{
+    color: {GLASS.maroon_dark};
+    font-size: 19px;
+    font-weight: 780;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#glassHeaderSubtitle {{
+    color: {GLASS.muted};
+    font-size: 11px;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#brandMark {{
+    background: transparent;
+    border: none;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QFrame#card {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.86), stop:1 rgba(255, 252, 250, 0.70));
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    border-bottom-color: rgba(122, 2, 25, 0.16);
+    border-radius: 15px;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QFrame#liveHeroCard {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.94), stop:1 rgba(255, 248, 244, 0.80));
+    border: 1px solid rgba(122, 2, 25, 0.22);
+    border-left: 4px solid {GLASS.maroon};
+    border-radius: 15px;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QFrame#plotContainer {{
+    background: #fffdf9;
+    border: 1px solid rgba(122, 2, 25, 0.16);
+    border-radius: 11px;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QScrollArea#panelScroll,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QScrollArea#panelScroll > QWidget > QWidget {{
+    background: transparent;
+    border: none;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#cardTitle {{
+    color: {GLASS.maroon_dark};
+    font-size: 13px;
+    font-weight: 760;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#sectionEyebrow {{
+    color: {GLASS.maroon};
+    font-size: 10px;
+    font-weight: 760;
+    letter-spacing: 0.7px;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#fieldLabel {{
+    color: #3d3033;
+    font-size: 11px;
+    font-weight: 620;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#hint {{
+    color: {GLASS.muted};
+    font-size: 10.5px;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#metaPill {{
+    background: rgba(122, 2, 25, 0.08);
+    border: 1px solid rgba(122, 2, 25, 0.18);
+    border-radius: 8px;
+    padding: 2px 8px;
+    color: {GLASS.maroon_dark};
+    font-size: 10px;
+    font-weight: 700;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#valuePill {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.98), stop:1 rgba(253, 248, 244, 0.92));
+    border: 1px solid rgba(122, 2, 25, 0.18);
+    border-left: 4px solid {GLASS.maroon};
+    border-top-left-radius: 4px;
+    border-bottom-left-radius: 4px;
+    border-top-right-radius: 10px;
+    border-bottom-right-radius: 10px;
+    padding: 8px 12px;
+    color: #261E21;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 15px;
+    font-weight: 760;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#valuePill[channel="x"] {{
+    border-left: 4px solid {_TRACE_COLORS[0]};
+    color: {GLASS.maroon_dark};
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#valuePill[channel="y"] {{
+    border-left: 4px solid {_TRACE_COLORS[1]};
+    color: #5c3d0b;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#valuePill[channel="z"] {{
+    border-left: 4px solid {_TRACE_COLORS[2]};
+    color: #0b4f4a;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#baselineCaption {{
+    color: {GLASS.muted};
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    padding-top: 3px;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#baselinePill {{
+    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(122, 2, 25, 0.14);
+    border-left: 3px solid rgba(122, 2, 25, 0.28);
+    border-top-left-radius: 3px;
+    border-bottom-left-radius: 3px;
+    border-top-right-radius: 8px;
+    border-bottom-right-radius: 8px;
+    padding: 3px 9px;
+    color: #3d3033;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 10.5px;
+    font-weight: 620;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#baselinePill[channel="x"] {{
+    border-left: 3px solid rgba(122, 2, 25, 0.55);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#baselinePill[channel="y"] {{
+    border-left: 3px solid rgba(183, 121, 31, 0.55);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#baselinePill[channel="z"] {{
+    border-left: 3px solid rgba(15, 118, 110, 0.55);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLabel#status {{
+    background: rgba(242, 236, 237, 0.92);
+    border: 1px solid rgba(73, 59, 62, 0.24);
+    border-radius: 10px;
+    padding: 6px 10px;
+    color: #493b3e;
+    font-size: 11px;
+    font-weight: 640;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton {{
+    min-height: 20px;
+    padding: 3px 10px;
+    border-radius: 9px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #261E21;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.95), stop:1 rgba(250, 245, 242, 0.82));
+    border: 1px solid rgba(122, 2, 25, 0.25);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton:hover {{
+    background: #ffffff;
+    border-color: rgba(122, 2, 25, 0.50);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton:pressed {{
+    background: rgba(242, 228, 224, 0.96);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton:focus {{
+    border: 2px solid {GLASS.maroon};
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton:disabled {{
+    color: #7d6e72;
+    background: rgba(246, 241, 241, 0.54);
+    border: 1px dashed rgba(122, 2, 25, 0.22);
+    font-weight: 500;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton#accent {{
+    color: #fff9eb;
+    font-weight: 720;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 {GLASS.maroon}, stop:1 {GLASS.maroon_dark});
+    border: 1px solid rgba(76, 0, 16, 0.78);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton#accent:hover {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 #940422, stop:1 #5d0013);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton#accent:focus {{
+    border: 2px solid {GLASS.gold};
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton#accent:disabled {{
+    color: rgba(255, 255, 255, 0.78);
+    background: rgba(122, 2, 25, 0.34);
+    border: 1px dashed rgba(122, 2, 25, 0.40);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton#secondaryTint:enabled {{
+    color: {GLASS.maroon_dark};
+    background: rgba(253, 181, 21, 0.28);
+    border: 1px solid rgba(180, 120, 10, 0.54);
+    font-weight: 700;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton#secondaryTint:hover:enabled {{
+    background: rgba(253, 181, 21, 0.42);
+    border-color: rgba(180, 120, 10, 0.76);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton#stopAction:enabled {{
+    color: #ffffff;
+    font-weight: 760;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #C81E1E, stop:1 #8B1111);
+    border: 1px solid #6E0D0D;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton#stopAction:hover:enabled {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #DC2626, stop:1 #991B1B);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton#stopAction:focus:enabled {{
+    border: 2px solid {GLASS.gold};
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QPushButton#stopAction:disabled {{
+    color: #8c4a4a;
+    background: rgba(254, 226, 226, 0.42);
+    border: 1px dashed rgba(185, 28, 28, 0.36);
+    font-weight: 650;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLineEdit,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QComboBox,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QSpinBox,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QDoubleSpinBox {{
+    min-height: 19px;
+    padding: 2px 8px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(122, 2, 25, 0.24);
+    color: #261E21;
+    selection-background-color: {GLASS.maroon};
+    selection-color: #ffffff;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QComboBox {{
+    padding-right: 28px;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QSpinBox,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QDoubleSpinBox {{
+    padding-right: 26px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLineEdit:focus,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QComboBox:focus,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QSpinBox:focus,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QDoubleSpinBox:focus {{
+    border: 2px solid {GLASS.maroon};
+    background: #ffffff;
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QLineEdit:disabled,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QComboBox:disabled,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QSpinBox:disabled,
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QDoubleSpinBox:disabled {{
+    color: #7d6e72;
+    background: rgba(246, 241, 241, 0.56);
+    border: 1px dashed rgba(122, 2, 25, 0.20);
+}}
+QMainWindow#vrmLoggerWindow QWidget#glassBackdrop QFrame#card QPlainTextEdit#console {{
+    background: #251a1e;
+    color: #fff3d1;
+    border: 1px solid rgba(253, 181, 21, 0.34);
+    border-radius: 10px;
+    padding: 6px 8px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 10.5px;
+    selection-background-color: {GLASS.maroon};
+    selection-color: #ffffff;
+}}
+QMainWindow#vrmLoggerWindow QSplitter::handle {{
+    background: transparent;
+}}
+QMainWindow#vrmLoggerWindow QSplitter::handle:hover {{
+    background: rgba(122, 2, 25, 0.16);
+    border-radius: 3px;
+}}
+QStatusBar#vrmStatusBar {{
+    background: rgba(255, 250, 248, 0.96);
+    border-top: 1px solid rgba(122, 2, 25, 0.18);
+    color: #493b3e;
+    padding: 2px 12px;
+    font-size: 11px;
+}}
+QStatusBar#vrmStatusBar::item {{
+    border: none;
+    background: transparent;
+}}
+QMainWindow#vrmLoggerWindow QStatusBar#vrmStatusBar QLabel#statusBarMeta {{
+    background: transparent;
+    border: none;
+    color: {GLASS.muted};
+    font-weight: 600;
+    padding: 0px 6px;
+}}
+"""
 
 
 class AbsoluteTimeAxis(pg.AxisItem):
@@ -182,11 +488,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._closing: bool = False
         self.setWindowTitle("RapidPy VRM Logger")
         if self._design is None:
-            compact_font = QtGui.QFont(self.font())
-            compact_size = compact_font.pointSizeF()
-            if compact_size > 0:
-                compact_font.setPointSizeF(max(8.0, compact_size - 1.5))
-                self.setFont(compact_font)
+            self.setObjectName("vrmLoggerWindow")
         self._assets_dir = _assets_dir()
 
         self._handoff = load_handoff_context()
@@ -249,8 +551,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     if self.width() > max_w or self.height() > max_h:
                         self.resize(max_w, max_h)
         else:
-            self.setMinimumSize(1160, 760)
-            self.resize(1320, 864)
+            self.setMinimumSize(960, 640)
+            self.resize(1280, 800)
 
     @property
     def active_view(self) -> str:
@@ -318,261 +620,497 @@ class MainWindow(QtWidgets.QMainWindow):
             self.history_view.set_archive_dir(self._config.archive_dir)
             self.history_view.refresh()
 
+    @staticmethod
+    def _make_card(object_name: str = "card") -> QtWidgets.QFrame:
+        card = QtWidgets.QFrame()
+        card.setObjectName(object_name)
+        apply_glass_shadow(card, blur=24.0, offset_y=6.0, alpha=26)
+        return card
+
+    @staticmethod
+    def _make_field_label(text: str, buddy: QtWidgets.QWidget | None = None) -> QtWidgets.QLabel:
+        label = QtWidgets.QLabel(text)
+        label.setObjectName("fieldLabel")
+        if buddy is not None:
+            label.setBuddy(buddy)
+        return label
+
     def _build_ui(self) -> None:
         if self._design is not None:
             self._design_hooks = self._design.build_ui(self, AbsoluteTimeAxis())
             return
 
-        root = QtWidgets.QWidget()
-        self.setCentralWidget(root)
-
-        outer_layout = QtWidgets.QHBoxLayout(root)
-        outer_layout.setContentsMargins(10, 10, 10, 10)
+        workspace = QtWidgets.QWidget(self)
+        outer_layout = QtWidgets.QHBoxLayout(workspace)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
         outer_layout.setSpacing(0)
 
-        splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
-        splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(8)
-        outer_layout.addWidget(splitter)
-
-        left_scroll = QtWidgets.QScrollArea()
-        left_scroll.setObjectName("panelScroll")
-        left_scroll.setWidgetResizable(True)
-        left_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        left_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        left_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        # Cap the minimum height so this scroll area does not force the window
-        # to be as tall as all its content. The form will scroll instead.
-        left_scroll.setMinimumHeight(100)
-        left_scroll.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Preferred,
-            QtWidgets.QSizePolicy.Policy.Expanding,
+        subtitle_text = (
+            "Simulated SQUID · CSV output written under SIMULATED"
+            if self._simulated
+            else "Three-axis SQUID live decay telemetry & CSV session logging"
         )
-
-        left_host = QtWidgets.QWidget()
-        left_host_layout = QtWidgets.QVBoxLayout(left_host)
-        left_host_layout.setContentsMargins(0, 0, 6, 0)
-        left_host_layout.setSpacing(0)
-
-        controls_card = QtWidgets.QFrame()
-        controls_card.setObjectName("card")
-        controls_card.setMinimumWidth(260)
-        controls_card.setSizePolicy(
-            QtWidgets.QSizePolicy.Policy.Preferred,
-            QtWidgets.QSizePolicy.Policy.Expanding,
+        header = install_glass_shell(
+            self,
+            workspace,
+            title="VRM Decay Logger",
+            subtitle=subtitle_text,
+            badge="SQUID VRM",
+            margins=8,
         )
-        controls_layout = QtWidgets.QVBoxLayout(controls_card)
-        controls_layout.setContentsMargins(12, 12, 12, 12)
-        controls_layout.setSpacing(6)
+        icon = load_app_icon("vrm_icon.png", self._assets_dir)
+        if not icon.isNull():
+            brand_mark = QtWidgets.QLabel(header)
+            brand_mark.setObjectName("brandMark")
+            brand_mark.setPixmap(icon.pixmap(34, 34))
+            brand_mark.setFixedSize(36, 36)
+            brand_mark.setAccessibleName("VRM Decay Logger icon")
+            header_layout = header.layout()
+            if isinstance(header_layout, QtWidgets.QHBoxLayout):
+                header_layout.insertWidget(0, brand_mark)
 
-        title = QtWidgets.QLabel("VRM Decay Logger")
-        title.setObjectName("title")
-        subtitle = QtWidgets.QLabel("Simulated SQUID · CSV output under SIMULATED" if self._simulated
-                                    else "Three-axis SQUID live view + CSV logging")
-        subtitle.setObjectName("subtitle")
-        subtitle.setWordWrap(True)
-        controls_layout.addWidget(title)
-        controls_layout.addWidget(subtitle)
+        header.title_label.setWordWrap(False)
+        header.status_chip.hide()
 
+        # Always-visible STOP control pinned in the top header bar.
+        self.stop_btn = QtWidgets.QPushButton("Stop Logging")
+        self.stop_btn.setObjectName("stopAction")
+        self.stop_btn.setMinimumWidth(112)
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.setAccessibleName("Stop VRM logging")
+        self.stop_btn.setToolTip("Stop active SQUID acquisition and finalize the CSV and manifest")
+        header.trailing.addWidget(self.stop_btn)
+
+        # ---- Controls (Left scrollable card rail) ----
         self.port_combo = QtWidgets.QComboBox()
-        self.refresh_btn = QtWidgets.QPushButton("Refresh Ports")
+        self.port_combo.setAccessibleName("SQUID serial COM port")
+        self.port_combo.setToolTip("Serial port connected to the 2G SQUID magnetometer (1200,N,8,1)")
+        self.port_combo.setSizeAdjustPolicy(
+            QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.port_combo.setMinimumContentsLength(7)
+
+        self.refresh_btn = QtWidgets.QPushButton("Refresh")
+        self.refresh_btn.setAccessibleName("Refresh serial ports")
+        self.refresh_btn.setToolTip("Rescan available COM serial ports")
+
         self.connect_btn = QtWidgets.QPushButton("Connect")
         self.connect_btn.setObjectName("accent")
+        self.connect_btn.setAccessibleName("Connect to SQUID serial port")
+
         self.disconnect_btn = QtWidgets.QPushButton("Disconnect")
+        self.disconnect_btn.setAccessibleName("Disconnect from SQUID serial port")
 
         self.interval_spin = QtWidgets.QDoubleSpinBox()
         self.interval_spin.setRange(0.05, 3600.0)
         self.interval_spin.setDecimals(3)
         self.interval_spin.setSuffix(" s")
+        self.interval_spin.setAccessibleName("Sampling interval in seconds")
+        self.interval_spin.setToolTip("Time between SQUID readings (0.05 to 3600.0 s)")
 
         self.read_delay_spin = QtWidgets.QDoubleSpinBox()
         self.read_delay_spin.setRange(0.0, 60.0)
         self.read_delay_spin.setDecimals(3)
         self.read_delay_spin.setSuffix(" s")
         self.read_delay_spin.setEnabled(not self._simulated)
+        self.read_delay_spin.setAccessibleName("SQUID settle delay per reading in seconds")
+        self.read_delay_spin.setToolTip("Wait before each SQUID serial read to allow settling (0.0 to 60.0 s)")
 
         self.spacing_combo = QtWidgets.QComboBox()
         self.spacing_combo.addItems(["Linear", "Log"])
+        self.spacing_combo.setAccessibleName("Sampling step scale")
+        self.spacing_combo.setToolTip("Linear constant interval or logarithmic geometric time spacing")
 
         self.unit_combo = QtWidgets.QComboBox()
         self.unit_combo.addItems(["Volts", "Moment"])
+        self.unit_combo.setAccessibleName("Display units")
+        self.unit_combo.setToolTip("Plot and readout units: Volts (V) or calibrated Moment (emu)")
 
         self.cal_x = QtWidgets.QDoubleSpinBox()
         self.cal_y = QtWidgets.QDoubleSpinBox()
         self.cal_z = QtWidgets.QDoubleSpinBox()
-        for spin in (self.cal_x, self.cal_y, self.cal_z):
+        for axis_name, spin in (("X", self.cal_x), ("Y", self.cal_y), ("Z", self.cal_z)):
             spin.setRange(-1_000_000.0, 1_000_000.0)
             spin.setDecimals(6)
+            spin.setMinimumWidth(84)
+            spin.setAccessibleName(f"{axis_name} axis calibration factor in emu per volt")
+            spin.setToolTip(f"{axis_name} SQUID calibration factor (Moment [emu] = V × Cal × Range Factor)")
 
         self.range_fact_spin = QtWidgets.QDoubleSpinBox()
         self.range_fact_spin.setRange(1e-12, 1.0)
         self.range_fact_spin.setDecimals(8)
         self.range_fact_spin.setSingleStep(1e-6)
+        self.range_fact_spin.setAccessibleName("SQUID range factor multiplier")
+        self.range_fact_spin.setToolTip("SQUID range multiplier from Paleomag INI (1e-12 to 1.0)")
+
         self.ini_path_edit = QtWidgets.QLineEdit()
         self.ini_path_edit.setPlaceholderText("Path to Paleomag_v3.INI")
-        self.load_ini_btn = QtWidgets.QPushButton("Load from INI")
-
-        self.baseline_btn = QtWidgets.QPushButton("Take Baseline")
-        self.baseline_btn.setObjectName("accent")
-        self.baseline_x_label = QtWidgets.QLabel("X: --")
-        self.baseline_y_label = QtWidgets.QLabel("Y: --")
-        self.baseline_z_label = QtWidgets.QLabel("Z: --")
+        self.ini_path_edit.setAccessibleName("Calibration INI file path")
+        self.load_ini_btn = QtWidgets.QPushButton("Load INI")
+        self.load_ini_btn.setAccessibleName("Load calibration factors from INI file")
+        self.load_ini_btn.setToolTip("Load [MagnetometerCalibration] X/Y/Z and RangeFact from INI")
 
         self.file_edit = QtWidgets.QLineEdit()
+        self.file_edit.setAccessibleName("CSV output file path")
         self.browse_btn = QtWidgets.QPushButton("Choose CSV")
+        self.browse_btn.setAccessibleName("Choose CSV output file path")
+
+        self.baseline_btn = QtWidgets.QPushButton("Take Baseline")
+        self.baseline_btn.setObjectName("secondaryTint")
+        self.baseline_btn.setAccessibleName("Take baseline SQUID reading")
+        self.baseline_btn.setToolTip("Capture a single zero-reference reading required before logging")
 
         self.start_btn = QtWidgets.QPushButton("Start Logging")
         self.start_btn.setObjectName("accent")
-        self.stop_btn = QtWidgets.QPushButton("Stop")
-        self.stop_btn.setEnabled(False)
+        self.start_btn.setAccessibleName("Start VRM decay logging")
+        self.start_btn.setToolTip("Begin baseline-subtracted 3-axis logging to CSV (requires baseline)")
 
-        form = QtWidgets.QFormLayout()
-        form.setLabelAlignment(QtCore.Qt.AlignLeft)
-        form.setFormAlignment(QtCore.Qt.AlignTop)
-        form.setHorizontalSpacing(8)
-        form.setVerticalSpacing(5)
-
-        port_row = QtWidgets.QHBoxLayout()
-        port_row.addWidget(self.port_combo, stretch=1)
-        port_row.addWidget(self.refresh_btn)
-        form.addRow("Serial Port", port_row)
-
-        conn_row = QtWidgets.QHBoxLayout()
-        conn_row.addWidget(self.connect_btn)
-        conn_row.addWidget(self.disconnect_btn)
-        form.addRow("Connection", conn_row)
-
-        form.addRow("Interval", self.interval_spin)
-        form.addRow("SQUID settle per reading", self.read_delay_spin)
-        form.addRow("Step Scale", self.spacing_combo)
-        form.addRow("Display Units", self.unit_combo)
-        form.addRow("X Calibration", self.cal_x)
-        form.addRow("Y Calibration", self.cal_y)
-        form.addRow("Z Calibration", self.cal_z)
-        form.addRow("Range Factor", self.range_fact_spin)
-
-        ini_row = QtWidgets.QHBoxLayout()
-        ini_row.addWidget(self.ini_path_edit, stretch=1)
-        ini_row.addWidget(self.load_ini_btn)
-        form.addRow("Cal INI File", ini_row)
-
-        file_row = QtWidgets.QHBoxLayout()
-        file_row.addWidget(self.file_edit, stretch=1)
-        file_row.addWidget(self.browse_btn)
-        form.addRow("CSV Output", file_row)
-
-        controls_layout.addLayout(form)
-
-        actions = QtWidgets.QHBoxLayout()
-        actions.addWidget(self.start_btn)
-        actions.addWidget(self.stop_btn)
-        controls_layout.addLayout(actions)
-
-        # ---- Baseline section ----
-        sep = QtWidgets.QFrame()
-        sep.setFrameShape(QtWidgets.QFrame.Shape.HLine)
-        sep.setStyleSheet("color: rgba(122,2,25,0.2);")
-        controls_layout.addWidget(sep)
-
-        baseline_header = QtWidgets.QHBoxLayout()
-        baseline_lbl = QtWidgets.QLabel("Baseline")
-        baseline_lbl.setObjectName("consoleTitle")
-        baseline_header.addWidget(baseline_lbl)
-        baseline_header.addStretch()
-        baseline_header.addWidget(self.baseline_btn)
-        controls_layout.addLayout(baseline_header)
-
-        baseline_bar = QtWidgets.QHBoxLayout()
-        for lbl in (self.baseline_x_label, self.baseline_y_label, self.baseline_z_label):
-            lbl.setObjectName("valuePill")
+        self.baseline_x_label = QtWidgets.QLabel("X: --")
+        self.baseline_y_label = QtWidgets.QLabel("Y: --")
+        self.baseline_z_label = QtWidgets.QLabel("Z: --")
+        for axis_key, axis_name, lbl in (
+            ("x", "X", self.baseline_x_label),
+            ("y", "Y", self.baseline_y_label),
+            ("z", "Z", self.baseline_z_label),
+        ):
+            lbl.setObjectName("baselinePill")
+            lbl.setProperty("channel", axis_key)
+            lbl.setAccessibleName(f"{axis_name} axis baseline reading")
             lbl.setSizePolicy(
                 QtWidgets.QSizePolicy.Policy.Expanding,
                 QtWidgets.QSizePolicy.Policy.Preferred,
             )
-            baseline_bar.addWidget(lbl)
-        controls_layout.addLayout(baseline_bar)
 
         self.status_label = QtWidgets.QLabel("Idle")
         self.status_label.setObjectName("status")
         self.status_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
-        controls_layout.addWidget(self.status_label)
+        self.status_label.setAccessibleName("Session status")
 
-        console_title = QtWidgets.QLabel("Console")
-        console_title.setObjectName("consoleTitle")
-        controls_layout.addWidget(console_title)
         self.console_output = QtWidgets.QPlainTextEdit()
         self.console_output.setReadOnly(True)
-        self.console_output.setMinimumHeight(80)
+        self.console_output.setMinimumHeight(72)
         self.console_output.setObjectName("console")
+        self.console_output.setAccessibleName("Session event log")
         self.console_output.setSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding,
+            QtWidgets.QSizePolicy.Policy.Ignored,
+        )
+
+        # ---- Build Left Rail ----
+        left_scroll = QtWidgets.QScrollArea()
+        left_scroll.setObjectName("panelScroll")
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        left_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        left_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        left_scroll.setMinimumWidth(368)
+        left_scroll.setMinimumHeight(100)
+        left_scroll.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Preferred,
             QtWidgets.QSizePolicy.Policy.Expanding,
         )
-        controls_layout.addWidget(self.console_output, stretch=1)
 
-        view_card = QtWidgets.QFrame()
-        view_card.setObjectName("card")
+        left_rail = QtWidgets.QWidget()
+        rail_layout = QtWidgets.QVBoxLayout(left_rail)
+        rail_layout.setContentsMargins(0, 0, 4, 2)
+        rail_layout.setSpacing(6)
+
+        # Card 1: Connection
+        conn_card = self._make_card()
+        conn_layout = QtWidgets.QVBoxLayout(conn_card)
+        conn_layout.setContentsMargins(11, 7, 11, 8)
+        conn_layout.setSpacing(5)
+
+        conn_hdr = QtWidgets.QHBoxLayout()
+        conn_title = QtWidgets.QLabel("SQUID Connection")
+        conn_title.setObjectName("cardTitle")
+        conn_meta = QtWidgets.QLabel("SIMULATED" if self._simulated else "1200 · 8N1")
+        conn_meta.setObjectName("metaPill")
+        conn_hdr.addWidget(conn_title)
+        conn_hdr.addStretch(1)
+        conn_hdr.addWidget(conn_meta)
+        conn_layout.addLayout(conn_hdr)
+
+        port_row = QtWidgets.QHBoxLayout()
+        port_row.setSpacing(6)
+        port_row.addWidget(self._make_field_label("Port", self.port_combo))
+        port_row.addWidget(self.port_combo, stretch=1)
+        port_row.addWidget(self.refresh_btn)
+        conn_layout.addLayout(port_row)
+
+        conn_row = QtWidgets.QHBoxLayout()
+        conn_row.setSpacing(6)
+        conn_row.addWidget(self.connect_btn, stretch=1)
+        conn_row.addWidget(self.disconnect_btn, stretch=1)
+        conn_layout.addLayout(conn_row)
+
+        if self._simulated or self._client is None:
+            mode_note = QtWidgets.QLabel(
+                "Simulated SQUID client active — serial controls are locked."
+                if self._simulated
+                else "Launch handoff invalid — serial controls are disabled."
+            )
+            mode_note.setObjectName("hint")
+            mode_note.setWordWrap(True)
+            conn_layout.addWidget(mode_note)
+        rail_layout.addWidget(conn_card)
+
+        # Card 2: Acquisition & CSV Output
+        acq_card = self._make_card()
+        acq_layout = QtWidgets.QVBoxLayout(acq_card)
+        acq_layout.setContentsMargins(11, 7, 11, 8)
+        acq_layout.setSpacing(5)
+
+        acq_title = QtWidgets.QLabel("Acquisition & Output")
+        acq_title.setObjectName("cardTitle")
+        acq_layout.addWidget(acq_title)
+
+        acq_grid = QtWidgets.QGridLayout()
+        acq_grid.setHorizontalSpacing(8)
+        acq_grid.setVerticalSpacing(3)
+        acq_grid.addWidget(self._make_field_label("Interval (s)", self.interval_spin), 0, 0)
+        acq_grid.addWidget(self._make_field_label("SQUID Settle (s)", self.read_delay_spin), 0, 1)
+        acq_grid.addWidget(self.interval_spin, 1, 0)
+        acq_grid.addWidget(self.read_delay_spin, 1, 1)
+        acq_grid.addWidget(self._make_field_label("Step Scale", self.spacing_combo), 2, 0)
+        acq_grid.addWidget(self._make_field_label("Display Units", self.unit_combo), 2, 1)
+        acq_grid.addWidget(self.spacing_combo, 3, 0)
+        acq_grid.addWidget(self.unit_combo, 3, 1)
+        acq_grid.setColumnStretch(0, 1)
+        acq_grid.setColumnStretch(1, 1)
+        acq_layout.addLayout(acq_grid)
+
+        file_row = QtWidgets.QHBoxLayout()
+        file_row.setSpacing(6)
+        file_row.addWidget(self._make_field_label("CSV", self.file_edit))
+        file_row.addWidget(self.file_edit, stretch=1)
+        file_row.addWidget(self.browse_btn)
+        acq_layout.addLayout(file_row)
+        rail_layout.addWidget(acq_card)
+
+        # Card 3: Calibration (2x2 numeric grid so 6-8 decimal values never clip)
+        cal_card = self._make_card()
+        cal_layout = QtWidgets.QVBoxLayout(cal_card)
+        cal_layout.setContentsMargins(11, 7, 11, 8)
+        cal_layout.setSpacing(5)
+
+        cal_hdr = QtWidgets.QHBoxLayout()
+        cal_title = QtWidgets.QLabel("Calibration")
+        cal_title.setObjectName("cardTitle")
+        cal_formula = QtWidgets.QLabel("emu = V × Cal × Range")
+        cal_formula.setObjectName("metaPill")
+        cal_hdr.addWidget(cal_title)
+        cal_hdr.addStretch(1)
+        cal_hdr.addWidget(cal_formula)
+        cal_layout.addLayout(cal_hdr)
+
+        cal_grid = QtWidgets.QGridLayout()
+        cal_grid.setHorizontalSpacing(8)
+        cal_grid.setVerticalSpacing(3)
+        cal_grid.addWidget(self._make_field_label("X Cal (emu/V)", self.cal_x), 0, 0)
+        cal_grid.addWidget(self._make_field_label("Y Cal (emu/V)", self.cal_y), 0, 1)
+        cal_grid.addWidget(self.cal_x, 1, 0)
+        cal_grid.addWidget(self.cal_y, 1, 1)
+        cal_grid.addWidget(self._make_field_label("Z Cal (emu/V)", self.cal_z), 2, 0)
+        cal_grid.addWidget(self._make_field_label("Range Factor (×)", self.range_fact_spin), 2, 1)
+        cal_grid.addWidget(self.cal_z, 3, 0)
+        cal_grid.addWidget(self.range_fact_spin, 3, 1)
+        cal_grid.setColumnStretch(0, 1)
+        cal_grid.setColumnStretch(1, 1)
+        cal_layout.addLayout(cal_grid)
+
+        ini_row = QtWidgets.QHBoxLayout()
+        ini_row.setSpacing(6)
+        ini_row.addWidget(self._make_field_label("INI", self.ini_path_edit))
+        ini_row.addWidget(self.ini_path_edit, stretch=1)
+        ini_row.addWidget(self.load_ini_btn)
+        cal_layout.addLayout(ini_row)
+        rail_layout.addWidget(cal_card)
+
+        # Card 4: Status & Event Log
+        log_card = self._make_card()
+        log_layout = QtWidgets.QVBoxLayout(log_card)
+        log_layout.setContentsMargins(11, 7, 11, 8)
+        log_layout.setSpacing(5)
+
+        log_title = QtWidgets.QLabel("Session Status & Event Log")
+        log_title.setObjectName("cardTitle")
+        log_layout.addWidget(log_title)
+        log_layout.addWidget(self.status_label)
+        log_layout.addWidget(self.console_output, stretch=1)
+        rail_layout.addWidget(log_card, stretch=1)
+
+        left_scroll.setWidget(left_rail)
+
+        # ---- Build Right Workspace (Live Readouts Hero + Plot) ----
+        right_stage = QtWidgets.QWidget()
+        right_layout = QtWidgets.QVBoxLayout(right_stage)
+        right_layout.setContentsMargins(4, 0, 0, 2)
+        right_layout.setSpacing(8)
+
+        # Hero Card: Live 3-Axis Readouts, Baseline Reference & Run Controls
+        hero_card = self._make_card("liveHeroCard")
+        hero_layout = QtWidgets.QVBoxLayout(hero_card)
+        hero_layout.setContentsMargins(14, 9, 14, 9)
+        hero_layout.setSpacing(7)
+
+        hero_hdr = QtWidgets.QHBoxLayout()
+        hero_hdr.setSpacing(8)
+        hero_eyebrow = QtWidgets.QLabel("LIVE SQUID READOUTS")
+        hero_eyebrow.setObjectName("sectionEyebrow")
+        hero_hdr.addWidget(hero_eyebrow)
+        hero_hdr.addStretch(1)
+        hero_hdr.addWidget(self.baseline_btn)
+        hero_hdr.addWidget(self.start_btn)
+        hero_layout.addLayout(hero_hdr)
+
+        readout_grid = QtWidgets.QGridLayout()
+        readout_grid.setHorizontalSpacing(10)
+        readout_grid.setVerticalSpacing(5)
+        self.value_x = QtWidgets.QLabel("X: --")
+        self.value_y = QtWidgets.QLabel("Y: --")
+        self.value_z = QtWidgets.QLabel("Z: --")
+        for col, (axis_key, axis_name, widget, baseline_lbl) in enumerate(
+            (
+                ("x", "X", self.value_x, self.baseline_x_label),
+                ("y", "Y", self.value_y, self.baseline_y_label),
+                ("z", "Z", self.value_z, self.baseline_z_label),
+            )
+        ):
+            widget.setObjectName("valuePill")
+            widget.setProperty("channel", axis_key)
+            widget.setAccessibleName(f"Live {axis_name} axis reading")
+            widget.setSizePolicy(
+                QtWidgets.QSizePolicy.Policy.Expanding,
+                QtWidgets.QSizePolicy.Policy.Preferred,
+            )
+            readout_grid.addWidget(widget, 0, col)
+            readout_grid.addWidget(baseline_lbl, 2, col)
+            readout_grid.setColumnStretch(col, 1)
+
+        baseline_caption = QtWidgets.QLabel("BASELINE REFERENCE (SUBTRACTED FROM LIVE READINGS)")
+        baseline_caption.setObjectName("baselineCaption")
+        readout_grid.addWidget(baseline_caption, 1, 0, 1, 3)
+        hero_layout.addLayout(readout_grid)
+
+        right_layout.addWidget(hero_card)
+
+        # Plot Card (dominant central visual)
+        view_card = self._make_card()
         view_card.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Expanding,
             QtWidgets.QSizePolicy.Policy.Expanding,
         )
         view_layout = QtWidgets.QVBoxLayout(view_card)
-        view_layout.setContentsMargins(10, 10, 10, 10)
+        view_layout.setContentsMargins(12, 9, 12, 10)
         view_layout.setSpacing(6)
+
+        plot_hdr = QtWidgets.QHBoxLayout()
+        plot_hdr.setSpacing(8)
+        plot_title = QtWidgets.QLabel("Three-Axis VRM Decay Trace")
+        plot_title.setObjectName("cardTitle")
+        plot_hint = QtWidgets.QLabel("Baseline subtracted · Hover trace for exact values")
+        plot_hint.setObjectName("hint")
+        plot_hint.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+        plot_hdr.addWidget(plot_title)
+        plot_hdr.addStretch(1)
+        plot_hdr.addWidget(plot_hint)
+        view_layout.addLayout(plot_hdr)
+
+        plot_frame = QtWidgets.QFrame()
+        plot_frame.setObjectName("plotContainer")
+        plot_frame_layout = QtWidgets.QVBoxLayout(plot_frame)
+        plot_frame_layout.setContentsMargins(6, 6, 6, 6)
+        plot_frame_layout.setSpacing(0)
 
         self._abs_axis = AbsoluteTimeAxis()
         self.plot = pg.PlotWidget(axisItems={"top": self._abs_axis})
-        self.plot.setBackground("#f8f3e8")
-        self.plot.showGrid(x=True, y=True, alpha=0.2)
-        self.plot.getPlotItem().showAxis("top")
-        _lbl_style = {"font-size": "13pt", "color": "#615250"}
+        self.plot.setAccessibleName("Three-axis VRM decay plot")
+        self.plot.setBackground("#fffdf9")
+        self.plot.showGrid(x=True, y=True, alpha=0.18)
+        plot_item = self.plot.getPlotItem()
+        plot_item.showAxis("top")
+        plot_item.setContentsMargins(4, 4, 10, 4)
+        _lbl_style = {"font-size": "11pt", "color": _PLOT_INK}
         self.plot.setLabel("left", "Signal", **_lbl_style)
-        self.plot.setLabel("bottom", "Time (s)", **_lbl_style)
-        self.plot.getAxis("left").setPen(pg.mkPen("#766865", width=1))
-        self.plot.getAxis("left").setTextPen(pg.mkPen("#615250"))
-        self.plot.getAxis("bottom").setPen(pg.mkPen("#766865", width=1))
-        self.plot.getAxis("bottom").setTextPen(pg.mkPen("#615250"))
-        self.plot.addLegend(offset=(8, 8))
+        self.plot.setLabel("bottom", "Elapsed Time (s)", **_lbl_style)
+        self.plot.setLabel("top", "Wall-Clock Time", **{"font-size": "9pt", "color": _PLOT_AXIS_PEN})
+        for axis_name in ("left", "bottom", "top"):
+            axis = self.plot.getAxis(axis_name)
+            axis.setPen(pg.mkPen(_PLOT_AXIS_PEN, width=1))
+            axis.setTextPen(pg.mkPen(_PLOT_INK))
+        self.plot.addLegend(
+            offset=(-14, 12),
+            horSpacing=22,
+            verSpacing=0,
+            brush=pg.mkBrush(255, 253, 249, 238),
+            pen=pg.mkPen("#d8c8cc", width=1),
+            labelTextColor=_PLOT_INK,
+            labelTextSize="9.5pt",
+        )
         view_box = self.plot.getViewBox()
         view_box.enableAutoRange(axis=pg.ViewBox.XAxis, enable=True)
         view_box.enableAutoRange(axis=pg.ViewBox.YAxis, enable=True)
 
-        self.curve_x = self.plot.plot([], [], pen=pg.mkPen("#7A0219", width=2.2), name="X")
-        self.curve_y = self.plot.plot([], [], pen=pg.mkPen("#FFCD34", width=2.2), name="Y")
-        self.curve_z = self.plot.plot([], [], pen=pg.mkPen("#3a3231", width=2.2), name="Z")
+        self.curve_x = self.plot.plot([], [], pen=pg.mkPen(_TRACE_COLORS[0], width=2.2), name="X")
+        self.curve_y = self.plot.plot([], [], pen=pg.mkPen(_TRACE_COLORS[1], width=2.2), name="Y")
+        self.curve_z = self.plot.plot([], [], pen=pg.mkPen(_TRACE_COLORS[2], width=2.2), name="Z")
 
         # Snap-to-point tooltip on hover
         self._mouse_proxy = pg.SignalProxy(
             self.plot.scene().sigMouseMoved, rateLimit=30, slot=self._on_mouse_moved
         )
 
-        value_bar = QtWidgets.QHBoxLayout()
-        self.value_x = QtWidgets.QLabel("X: --")
-        self.value_y = QtWidgets.QLabel("Y: --")
-        self.value_z = QtWidgets.QLabel("Z: --")
-        for widget in (self.value_x, self.value_y, self.value_z):
-            widget.setObjectName("valuePill")
-            widget.setSizePolicy(
-                QtWidgets.QSizePolicy.Policy.Expanding,
-                QtWidgets.QSizePolicy.Policy.Preferred,
-            )
-            value_bar.addWidget(widget)
+        plot_frame_layout.addWidget(self.plot, stretch=1)
+        view_layout.addWidget(plot_frame, stretch=1)
+        right_layout.addWidget(view_card, stretch=1)
 
-        view_layout.addWidget(self.plot, stretch=1)
-        view_layout.addLayout(value_bar)
-
-        left_host_layout.addWidget(controls_card)
-        left_scroll.setWidget(left_host)
+        splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(8)
         splitter.addWidget(left_scroll)
-        splitter.addWidget(view_card)
+        splitter.addWidget(right_stage)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([560, 760])
+        splitter.setSizes([410, 850])
+        outer_layout.addWidget(splitter)
 
-        # Subtle card shadow to mimic layered liquid-glass depth.
-        self._apply_card_shadow(controls_card)
-        self._apply_card_shadow(view_card)
+        # Status bar
+        status_bar = self.statusBar()
+        status_bar.setObjectName("vrmStatusBar")
+        status_bar.setSizeGripEnabled(True)
+        status_bar_meta = QtWidgets.QLabel(
+            "Simulated SQUID · SIMULATED/*.csv" if self._simulated else "SQUID 1200,N,8,1 · CSV + Manifest"
+        )
+        status_bar_meta.setObjectName("statusBarMeta")
+        status_bar.addPermanentWidget(status_bar_meta)
+
+        # Preserve keyboard navigation across the relocated controls.
+        tab_chain = (
+            self.port_combo,
+            self.refresh_btn,
+            self.connect_btn,
+            self.disconnect_btn,
+            self.interval_spin,
+            self.read_delay_spin,
+            self.spacing_combo,
+            self.unit_combo,
+            self.cal_x,
+            self.cal_y,
+            self.cal_z,
+            self.range_fact_spin,
+            self.ini_path_edit,
+            self.load_ini_btn,
+            self.file_edit,
+            self.browse_btn,
+            self.start_btn,
+            self.stop_btn,
+            self.baseline_btn,
+            self.console_output,
+        )
+        for first, second in zip(tab_chain, tab_chain[1:]):
+            self.setTabOrder(first, second)
 
         self.refresh_btn.clicked.connect(self._refresh_ports)
         self.connect_btn.clicked.connect(self._connect)
@@ -593,32 +1131,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if app is None:
             return
 
-        apply_liquid_glass_theme(app)
-        app.setStyleSheet(
-            app.styleSheet()
-            + """
-            QLabel#consoleTitle {
-                color: #7A0219;
-                font-weight: 720;
-            }
-            QSplitter::handle {
-                background: rgba(122, 2, 25, 0.18);
-                border-radius: 4px;
-            }
-            QSplitter::handle:hover {
-                background: rgba(122, 2, 25, 0.35);
-            }
-            QPlainTextEdit#console {
-                background: rgba(255, 248, 240, 0.95);
-                color: #1a1410;
-                border-radius: 14px;
-                border: 1px solid rgba(122, 2, 25, 0.28);
-                padding: 8px;
-                selection-background-color: #7A0219;
-                selection-color: #ffffff;
-            }
-            """
-        )
+        apply_glassmorphism_theme(app)
+        if VRM_GLASS_QSS not in app.styleSheet():
+            app.setStyleSheet(app.styleSheet() + VRM_GLASS_QSS)
 
     def _apply_card_shadow(self, card: QtWidgets.QFrame) -> None:
         shadow = QtWidgets.QGraphicsDropShadowEffect(self)
@@ -1143,7 +1658,7 @@ class MainWindow(QtWidgets.QMainWindow):
         lbl_style = (
             dict(self._design_hooks.plot_label_style)
             if self._design_hooks is not None
-            else {"font-size": "13pt", "color": "#615250"}
+            else {"font-size": "11pt", "color": _PLOT_INK}
         )
         unit = self.display_unit()
         if unit == "Moment":
@@ -1305,7 +1820,7 @@ def main() -> int:
     app = QtWidgets.QApplication([sys.argv[0], *qt_args])
     apply_window_bounds_guard(app)
     if selected_design is None:
-        apply_liquid_glass_theme(app)
+        apply_glassmorphism_theme(app)
     set_app_icon(app, "vrm_icon.png", _assets_dir())
     pg.setConfigOptions(antialias=True)
     window = MainWindow(design=selected_design, theme=selected_theme)
