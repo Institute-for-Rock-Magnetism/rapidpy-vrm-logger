@@ -3,10 +3,15 @@ from __future__ import annotations
 import math
 import re
 import time
+from collections.abc import Callable
 from threading import Event
 from typing import Final
 
 import serial
+from serial.tools import list_ports
+
+from rapidpy_common.squid_probe import probe_squid
+from .config import port_key, station_ports
 
 
 class SquidCommunicationError(RuntimeError):
@@ -63,6 +68,72 @@ class SquidSerialClient:
     @property
     def is_connected(self) -> bool:
         return self._serial is not None and self._serial.is_open
+
+    def find_squid(self, saved: str, stop: Event, log: Callable[[str], None]) -> tuple[list[str], str]:
+        """Run on the lifecycle worker. Keep only a verified port open for acquisition."""
+        if self.is_connected:
+            raise SquidCommunicationError("Disconnect before searching for a SQUID.")
+        deadline = time.monotonic() + 10.0
+        ports = sorted(info.device for info in list_ports.comports())
+        try:
+            station, reserved = station_ports()
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            log(f"Cannot verify RAPID port assignments. Skipping automatic search. {exc}")
+            return ports, ""
+
+        # RAPID's own SQUID port is checked even when a stale profile also assigns
+        # it to another device. A remembered VRM port gets no such exception, and
+        # other ports are only swept when RAPID's assignments are known, so nothing
+        # configured for a motor or other instrument receives SQUID commands.
+        configured = {station} if station else set()
+        sweep = ports if station or reserved else []
+        if not sweep:
+            log("No RAPID port assignments found. Checking only the remembered SQUID port.")
+        candidates = dict.fromkeys(port_key(p) for p in (saved, station, *sweep) if p and p.strip())
+        for port in candidates:
+            if stop.is_set():
+                break
+            if time.monotonic() >= deadline:
+                log("SQUID search reached the 10 second limit.")
+                break
+            if port in reserved:
+                if port not in configured:
+                    log(f"{port}: skipped (assigned to another RAPID device).")
+                    continue
+                log(f"{port}: configured for the SQUID but also assigned to another RAPID device. "
+                    "Checking it as the SQUID; fix the duplicate in COM Port Mapper.")
+            log(f"{port}: checking SQUID identity.")
+            matched = False
+            try:
+                transport = serial.Serial(
+                    port=None, baudrate=1200, bytesize=serial.EIGHTBITS,
+                    parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_ONE,
+                    exclusive=True, rtscts=False, dsrdtr=False, timeout=0.05, write_timeout=0.25,
+                )
+                self._serial = transport
+                transport.dtr = transport.rts = False
+                transport.port = port
+                transport.open()
+                replies = probe_squid(transport, stop=stop, deadline=deadline)
+                if stop.is_set():
+                    log(f"{port}: search cancelled.")
+                    break
+                if replies is None or time.monotonic() >= deadline:
+                    log(f"{port}: no valid SQUID response.")
+                    continue
+                transport.timeout = 0.1
+                transport.write_timeout = 1.0
+                log(f"{port}: verified SQUID count and data.")
+                matched = True
+                return ports, port
+            except (OSError, ValueError) as exc:
+                log(f"{port}: busy or unavailable, skipping. {exc}")
+            finally:
+                if not matched:
+                    # Abort the sweep on release failure. Leave the handle with
+                    # the client so Disconnect and the closeout guard can retry.
+                    self.disconnect()
+        return ports, ""
 
     def connect(
         self,

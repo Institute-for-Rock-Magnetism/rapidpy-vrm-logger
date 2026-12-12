@@ -9,7 +9,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from queue import Queue
 
@@ -35,7 +35,10 @@ def _assets_dir() -> Path:
 _bootstrap_common_imports()
 
 from .archive import archive_and_commit
-from .config import AppConfig, _auto_find_ini, load_config, read_calibration_from_ini, save_config, stable_calibration_path
+from .config import (
+    AppConfig, _auto_find_ini, default_csv_path, load_config, read_calibration_from_ini,
+    save_config, stable_calibration_path,
+)
 from .designs import DesignHooks, DesignSpec, get_design, resolve_design, resolve_theme
 from .designs.umn_soft import (
     current_theme as current_umn_theme,
@@ -477,6 +480,7 @@ def _run_archive_jobs(jobs: Queue[tuple[Path, str] | None], report: Callable[[st
 class MainWindow(QtWidgets.QMainWindow):
     MAX_POINTS = 2500
     _archive_result = QtCore.Signal(str)
+    _search_message = QtCore.Signal(str)
 
     def __init__(
         self,
@@ -495,7 +499,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._active_view: str = "live"
         self._closing: bool = False
         self._baseline_stop: threading.Event | None = None
-        self._baseline_autostart = False
+        self._search_stop: threading.Event | None = None
+        self._search_runner = LifecycleRunner(self)
+        self._search_runner.finished.connect(self._search_finished)
+        self._search_message.connect(self._append_console, QtCore.Qt.ConnectionType.QueuedConnection)
         self._baseline_runner = LifecycleRunner(self)
         self._baseline_runner.finished.connect(self._baseline_finished)
         self.setWindowTitle("RapidPy VRM Logger")
@@ -539,7 +546,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_plot_units()
         self._mount_history_view()
         if self._simulated or self._client is None:
-            for widget in (self.port_combo, self.refresh_btn, self.connect_btn, self.disconnect_btn):
+            for widget in (self.port_combo, self.refresh_btn, self.find_btn, self.connect_btn, self.disconnect_btn):
                 widget.setEnabled(False)
         if self._simulated:
             self._set_status("Simulated SQUID ready. Take a baseline to begin.")
@@ -573,9 +580,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _history_root_dir(self) -> Path:
         raw = self.file_edit.text().strip() if hasattr(self, "file_edit") else ""
         if not raw:
-            raw = (self._config.output_file or "").strip()
-        if not raw:
-            return Path.cwd()
+            return Path(self._config.output_dir or Path.cwd())
         path = Path(raw)
         if path.exists() and path.is_dir():
             return path
@@ -648,10 +653,22 @@ class MainWindow(QtWidgets.QMainWindow):
         return label
 
     def _build_ui(self) -> None:
+        self.find_btn = QtWidgets.QPushButton("Find SQUID", self)
+        self.read_delay_spin = QtWidgets.QDoubleSpinBox()
+        self.read_delay_spin.setRange(0.0, 60.0)
+        self.read_delay_spin.setDecimals(3)
+        self.read_delay_spin.setSuffix(" s")
+        self.read_delay_spin.setEnabled(not self._simulated)
+        self.read_delay_spin.setAccessibleName("SQUID settle delay per reading in seconds")
+        self.read_delay_spin.setToolTip("Wait before each SQUID serial read to allow settling (0.0 to 60.0 s)")
+
         if self._design is not None:
             self._design_hooks = self._design.build_ui(self, AbsoluteTimeAxis())
             return
 
+        self._build_legacy_ui()
+
+    def _build_legacy_ui(self) -> None:
         workspace = QtWidgets.QWidget(self)
         outer_layout = QtWidgets.QHBoxLayout(workspace)
         outer_layout.setContentsMargins(0, 0, 0, 0)
@@ -719,14 +736,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.interval_spin.setSuffix(" s")
         self.interval_spin.setAccessibleName("Sampling interval in seconds")
         self.interval_spin.setToolTip("Time between SQUID readings (0.05 to 3600.0 s)")
-
-        self.read_delay_spin = QtWidgets.QDoubleSpinBox()
-        self.read_delay_spin.setRange(0.0, 60.0)
-        self.read_delay_spin.setDecimals(3)
-        self.read_delay_spin.setSuffix(" s")
-        self.read_delay_spin.setEnabled(not self._simulated)
-        self.read_delay_spin.setAccessibleName("SQUID settle delay per reading in seconds")
-        self.read_delay_spin.setToolTip("Wait before each SQUID serial read to allow settling (0.0 to 60.0 s)")
 
         self.spacing_combo = QtWidgets.QComboBox()
         self.spacing_combo.addItems(["Linear", "Log"])
@@ -849,6 +858,7 @@ class MainWindow(QtWidgets.QMainWindow):
         port_row.addWidget(self._make_field_label("Port", self.port_combo))
         port_row.addWidget(self.port_combo, stretch=1)
         port_row.addWidget(self.refresh_btn)
+        port_row.addWidget(self.find_btn)
         conn_layout.addLayout(port_row)
 
         conn_row = QtWidgets.QHBoxLayout()
@@ -1102,6 +1112,7 @@ class MainWindow(QtWidgets.QMainWindow):
         tab_chain = (
             self.port_combo,
             self.refresh_btn,
+            self.find_btn,
             self.connect_btn,
             self.disconnect_btn,
             self.interval_spin,
@@ -1124,6 +1135,10 @@ class MainWindow(QtWidgets.QMainWindow):
         for first, second in zip(tab_chain, tab_chain[1:]):
             self.setTabOrder(first, second)
 
+        self._wire_controls()
+
+    def _wire_controls(self) -> None:
+        self.find_btn.clicked.connect(self._find_squid)
         self.refresh_btn.clicked.connect(self._refresh_ports)
         self.connect_btn.clicked.connect(self._connect)
         self.disconnect_btn.clicked.connect(self._disconnect)
@@ -1155,7 +1170,6 @@ class MainWindow(QtWidgets.QMainWindow):
         card.setGraphicsEffect(shadow)
 
     def _load_into_widgets(self) -> None:
-        self._refresh_ports()
         self.interval_spin.setValue(self._config.interval_s)
         self.read_delay_spin.setValue(self._config.read_delay_s)
         self.spacing_combo.setCurrentText(self._config.spacing_mode)
@@ -1165,11 +1179,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cal_z.setValue(self._config.calibration_z)
         self.range_fact_spin.setValue(self._config.range_fact)
         self.ini_path_edit.setText(self._config.ini_path)
-        self.file_edit.setText(self._config.output_file)
+        legacy_folder = Path(self._config.output_file or "").parent
+        folder = Path(self._config.output_dir or legacy_folder).absolute()
         if self._simulated:
             intended = self._handoff.get("intended_output_dir")
             if isinstance(intended, str) and intended.strip():
-                self.file_edit.setText(str(Path(intended) / "vrm_log.csv"))
+                folder = Path(intended)
+        self.file_edit.textChanged.connect(self._csv_edited)
+        self._suggest_csv(folder, date.today())
 
         # Auto-detect and apply INI calibration on first launch
         if self._client is not None and not self._simulated and not self._config.ini_path:
@@ -1188,17 +1205,73 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.width() > max_w or self.height() > max_h:
                 self.resize(max_w, max_h)
 
-    def _refresh_ports(self) -> None:
-        if self._client is None or self._simulated:
-            return
-        current = self.port_combo.currentText()
-        self.port_combo.clear()
-        ports = sorted(p.device for p in list_ports.comports())
-        self.port_combo.addItems(ports)
+        if self._client is not None and not self._simulated:
+            self._find_squid()
 
-        preferred = self._config.port or current
-        if preferred and preferred in ports:
-            self.port_combo.setCurrentText(preferred)
+    def _suggest_csv(self, folder: Path, day: date) -> None:
+        self.file_edit.setText(str(default_csv_path(folder, day)))
+        self._auto_csv_day = day
+
+    def _csv_edited(self) -> None:
+        self._auto_csv_day = None
+
+    def _refresh_ports(self) -> None:
+        if (self._client is None or self._simulated or self._search_stop is not None
+                or self._client.is_connected):
+            return
+        try:
+            self._display_ports(sorted(p.device for p in list_ports.comports()))
+        except OSError as exc:
+            self._set_status(f"Could not refresh the port list. {exc}")
+
+    def _display_ports(self, ports: list[str], found: str = "") -> None:
+        preferred = found or self.port_combo.currentText() or self._config.port
+        self.port_combo.clear()
+        self.port_combo.addItems(ports)
+        if found and found not in ports:
+            self.port_combo.addItem(found)
+        self.port_combo.setCurrentText(preferred)
+
+    def _serial_controls(self, *, connected: bool = False, searching: bool = False) -> None:
+        for widget in (self.port_combo, self.refresh_btn, self.find_btn, self.connect_btn):
+            widget.setEnabled(not connected and not searching)
+        self.disconnect_btn.setEnabled(connected)
+        self.baseline_btn.setEnabled(connected)
+
+    @QtCore.Slot()
+    def _find_squid(self) -> None:
+        client = self._client
+        if (self._closing or self._simulated or client is None or self._search_stop is not None
+                or self._thread is not None or self._baseline_stop is not None or client.is_connected):
+            return
+        stop = self._search_stop = threading.Event()
+        self._serial_controls(searching=True)
+        self._set_status("Searching for SQUID…")
+        saved = self._config.port
+        self._search_runner.start(lambda: client.find_squid(saved, stop, self._search_message.emit))
+
+    @QtCore.Slot(object)
+    def _search_finished(self, result) -> None:
+        self._search_stop = None
+        if self._closing:
+            self._closing = False
+            self.close()
+            return
+        if isinstance(result, Exception):
+            self._append_console(f"SQUID search failed. {result}")
+            if self._client.is_connected:
+                self._set_status("Could not release the probe port. Click Disconnect to retry.")
+                self.disconnect_btn.setEnabled(True)
+                return
+            found = ""
+        else:
+            ports, found = result
+            self._display_ports(ports, found)
+        if found:
+            self._connected(found, f"Found SQUID on {found} - connected")
+        else:
+            self._serial_controls()
+            self._set_status("SQUID not found - choose the port and Connect")
 
     def _set_status(self, message: str) -> None:
         self.status_label.setText(message)
@@ -1213,7 +1286,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _connect(self) -> None:
         if (self._closing or self._client is None or self._simulated
-                or self._thread is not None or self._baseline_stop is not None):
+                or self._thread is not None or self._baseline_stop is not None
+                or self._search_stop is not None or self._client.is_connected):
             return
         port = self.port_combo.currentText().strip()
         if not port:
@@ -1226,12 +1300,18 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.critical(self, "Connection Error", str(exc))
             return
 
-        self._set_status(f"Connected to {port} at 1200,N,8,1")
+        self._connected(port, f"Connected to {port} at 1200,N,8,1")
+
+    def _connected(self, port: str, message: str) -> None:
+        self._config.port = port
+        save_config(self._config)
+        self._serial_controls(connected=True)
+        self._set_status(message)
         if self._design_hooks and self._design_hooks.on_connection_changed:
             self._design_hooks.on_connection_changed(True)
 
     def _disconnect(self) -> None:
-        if self._client is None or self._simulated:
+        if self._client is None or self._simulated or self._search_stop is not None:
             return
         if self._baseline_stop is not None:
             self._set_status("Wait for the baseline reading before disconnecting.")
@@ -1253,6 +1333,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.baseline_y_label.setText("Y: --")
         self.baseline_z_label.setText("Z: --")
         self.start_btn.setEnabled(False)
+        self._serial_controls()
         self._set_status("Disconnected")
         if self._design_hooks and self._design_hooks.on_baseline_updated:
             self._design_hooks.on_baseline_updated(None, self.unit_combo.currentText())
@@ -1260,7 +1341,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._design_hooks.on_connection_changed(False)
 
     def _pick_output_file(self) -> None:
-        current = self.file_edit.text().strip() or "vrm_log.csv"
+        current = self.file_edit.text().strip()
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self,
             "Choose CSV Output",
@@ -1268,12 +1349,13 @@ class MainWindow(QtWidgets.QMainWindow):
             "CSV Files (*.csv)",
         )
         if path:
+            self._csv_edited()
             self.file_edit.setText(path)
 
     @QtCore.Slot()
-    def _take_baseline(self, *, start_logging: bool = False) -> None:
+    def _take_baseline(self) -> None:
         """Take a single SQUID reading and store it as the baseline."""
-        if self._closing or self._baseline_stop is not None:
+        if self._closing or self._baseline_stop is not None or self._search_stop is not None:
             return
         if self._client is None or not self._client.is_connected:
             QtWidgets.QMessageBox.warning(self, "Not Connected", "Connect to SQUID serial port first.")
@@ -1286,7 +1368,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.baseline_btn.setEnabled(False)
         self.start_btn.setEnabled(False)
         self._set_status("Taking baseline reading…")
-        self._baseline_autostart = start_logging
         client = self._client
         if not self._simulated:
             client.read_delay_s = self.read_delay_spin.value()
@@ -1322,8 +1403,6 @@ class MainWindow(QtWidgets.QMainWindow):
             f"Baseline taken — X:{x:+.4g}  Y:{y:+.4g}  Z:{z:+.4g} V  (displayed in {unit})"
         )
         self.start_btn.setEnabled(True)
-        if self._baseline_autostart:
-            self._start_logging()
 
     def _load_ini_calibration(self) -> None:
         """Browse for (or use existing) INI path and load calibration."""
@@ -1359,7 +1438,8 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
     def _start_logging(self) -> None:
-        if self._closing or self._thread is not None or self._baseline_stop is not None:
+        if (self._closing or self._thread is not None or self._baseline_stop is not None
+                or self._search_stop is not None):
             return
         if self._client is None or not self._client.is_connected:
             QtWidgets.QMessageBox.warning(self, "Not Connected", "Connect to SQUID serial first.")
@@ -1370,6 +1450,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 "Take a baseline reading before starting VRM logging.")
             return
 
+        today = date.today()
+        if self._auto_csv_day is not None and today != self._auto_csv_day:
+            self._suggest_csv(Path(self.file_edit.text()).parent, today)
         output_path = Path(self.file_edit.text().strip())
         if not output_path.name or output_path.name == "..":
             QtWidgets.QMessageBox.warning(self, "Output Missing", "Choose a CSV output path.")
@@ -1399,6 +1482,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 )
                 if not path:
                     return
+                self._csv_edited()
                 self.file_edit.setText(path)
                 output_path = Path(path)
             elif clicked is overwrite_btn:
@@ -1783,6 +1867,11 @@ class MainWindow(QtWidgets.QMainWindow):
             event.ignore()
             return
         self._closing = True
+        if self._search_stop is not None:
+            self._search_stop.set()
+            self._set_status("Stopping SQUID search before closing the serial port.")
+            event.ignore()
+            return
         if self._baseline_stop is not None:
             self._baseline_stop.set()
             self._set_status("Stopping the baseline reading before closing the serial port.")
@@ -1844,13 +1933,14 @@ class MainWindow(QtWidgets.QMainWindow):
         except OSError as exc:
             self._append_console(f"Could not save the bundled calibration path: {exc}")
             ini_path = ""
+        csv_path = self.file_edit.text().strip()
         self._config = replace(
             self._config,
-            port=self.port_combo.currentText().strip(),
             interval_s=self.interval_spin.value(),
             read_delay_s=self.read_delay_spin.value(),
             spacing_mode=self.spacing_combo.currentText(),
-            output_file=self.file_edit.text().strip(),
+            output_file="",
+            output_dir=str(Path(csv_path).absolute().parent) if csv_path else self._config.output_dir,
             display_unit=self.display_unit(),
             calibration_x=self.cal_x.value(),
             calibration_y=self.cal_y.value(),
@@ -1875,11 +1965,6 @@ def _parse_cli_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
         choices=("light", "dark"),
         default=None,
         help="Optional UI theme for theme-capable designs (light or dark). Overrides VRM_THEME.",
-    )
-    parser.add_argument(
-        "--autostart",
-        action="store_true",
-        help="Connect, take a baseline, and start logging automatically.",
     )
     return parser.parse_known_args(argv)
 
@@ -1913,14 +1998,4 @@ def main() -> int:
         window, update_config(vrm=True), busy_reason=lambda: busy_reason(window), allow_install=False,
     )
     updater.start()
-    if cli_args.autostart:
-        # Unattended start: connect to the configured port, take a baseline,
-        # then begin logging, exactly as the Connect / Take Baseline /
-        # Start Logging buttons would.
-        def _autostart() -> None:
-            window._connect()
-            if window._client is not None and window._client.is_connected:
-                window._take_baseline(start_logging=True)
-
-        QtCore.QTimer.singleShot(1500, _autostart)
     return app.exec()

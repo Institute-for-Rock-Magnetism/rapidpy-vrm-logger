@@ -109,6 +109,7 @@ def build_ui(window: "MainWindow", abs_axis: pg.AxisItem) -> DesignHooks:
     port_row.setSpacing(6)
     port_row.addWidget(window.port_combo, stretch=1)
     port_row.addWidget(window.refresh_btn)
+    port_row.addWidget(window.find_btn)
     conn_lay.addLayout(port_row)
 
     conn_btns = QtWidgets.QHBoxLayout()
@@ -136,6 +137,8 @@ def build_ui(window: "MainWindow", abs_axis: pg.AxisItem) -> DesignHooks:
     acq_grid.addWidget(window.interval_spin, 1, 0)
     acq_grid.addWidget(window.spacing_combo, 1, 1)
     acq_grid.addWidget(window.unit_combo, 1, 2)
+    acq_grid.addWidget(window._make_field_label("Settle", window.read_delay_spin), 0, 3)
+    acq_grid.addWidget(window.read_delay_spin, 1, 3)
     acq_grid.setColumnStretch(0, 1)
     acq_grid.setColumnStretch(1, 1)
     acq_grid.setColumnStretch(2, 1)

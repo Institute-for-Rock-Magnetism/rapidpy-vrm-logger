@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from dataclasses import asdict, dataclass
+from datetime import date
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from rapidpy_common.paths import station_data_directory
+from rapidpy_common.paths import absolute_io_path, station_data_directory
 
 from .models import CalibrationFactors
 
@@ -20,7 +22,8 @@ class AppConfig:
     port: str = ""
     interval_s: float = 1.0
     spacing_mode: str = "Linear"
-    output_file: str = "vrm_log.csv"
+    output_file: str = ""  # Older versions stored a complete path.
+    output_dir: str = ""
     display_unit: str = "Moment"
     calibration_x: float = -3.410
     calibration_y: float = -3.470
@@ -38,6 +41,45 @@ class AppConfig:
             y=self.calibration_y,
             z=self.calibration_z,
         )
+
+
+def default_csv_path(folder: Path, day: date) -> Path:
+    stem = f"VRM_{day.isoformat()}"
+    path = folder / f"{stem}.csv"
+    suffix = 2
+    while absolute_io_path(path).exists():
+        path = folder / f"{stem}_{suffix}.csv"
+        suffix += 1
+    return path
+
+
+def port_key(port: str) -> str:
+    name = port.strip().removeprefix("\\\\.\\")
+    match = re.fullmatch(r"COM0*([1-9]\d*)", name, re.IGNORECASE)
+    return f"COM{match[1]}" if match else name
+
+
+def station_ports() -> tuple[str, set[str]]:
+    """Read actual assignments without importing RAPID or filling in device defaults."""
+    path = Path(os.environ.get("RAPID_CONFIG") or Path.home() / ".rapid" / "config.json")
+    try:
+        station = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return "", set()
+    if not isinstance(station, dict):
+        raise ValueError("Expected a RAPID station settings object")
+    squid = station.get("squid", {}).get("port") or ""
+    reserved = set()
+    for role, device in station.items():
+        if role == "squid" or not isinstance(device, dict):
+            continue
+        # Includes motor_station.ports and the Hirst profile's integer serial_port.
+        for value in (device.get("port"), device.get("serial_port"), *device.get("ports", {}).values()):
+            if type(value) is int:
+                value = f"COM{value}"
+            if value:
+                reserved.add(port_key(value))
+    return port_key(squid), reserved
 
 
 def load_config() -> AppConfig:

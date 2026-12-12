@@ -69,6 +69,7 @@ def build_ui(window: "MainWindow", abs_axis: pg.AxisItem) -> DesignHooks:
     for text, widget, width in (
         ("Units", window.unit_combo, 92),
         ("Interval", window.interval_spin, 94),
+        ("Settle", window.read_delay_spin, 86),
         ("Scale", window.spacing_combo, 86),
     ):
         lbl = QtWidgets.QLabel(text)
@@ -178,6 +179,7 @@ def build_ui(window: "MainWindow", abs_axis: pg.AxisItem) -> DesignHooks:
     port_row.setSpacing(5)
     port_row.addWidget(window.port_combo, stretch=1)
     port_row.addWidget(window.refresh_btn)
+    port_row.addWidget(window.find_btn)
     di_lay.addLayout(port_row)
 
     conn_row = QtWidgets.QHBoxLayout()

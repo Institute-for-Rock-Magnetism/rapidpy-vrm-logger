@@ -84,28 +84,8 @@ def apply_soft_shadow(
     widget.setGraphicsEffect(shadow)
 
 
-def create_core_widgets(
-    window: "MainWindow",
-    abs_axis: pg.AxisItem,
-    *,
-    trace_colors: tuple[str, str, str],
-    trace_width: float = 2.2,
-    plot_bg: str = "#FFFFFF",
-    grid_alpha: float = 0.22,
-    axis_pen_color: str = "#6B6562",
-    axis_text_color: str = "#453E3C",
-    label_style: dict[str, str] | None = None,
-    legend_bg: str | None = None,
-    legend_border: str | None = None,
-    legend_text: str | None = None,
-) -> dict[str, str]:
-    """Instantiate and wire every functional widget required by MainWindow.
-
-    Every design calls this helper so signals, slots, ranges, and attribute
-    names remain 100% identical to the baseline application.
-    """
-    lbl_style = dict(label_style or {"font-size": "11pt", "color": axis_text_color})
-
+def create_controls(window: "MainWindow") -> None:
+    """Build the shared controls independently of the live plot."""
     # Serial & connection
     window.port_combo = QtWidgets.QComboBox()
     window.port_combo.setMinimumWidth(60)
@@ -159,9 +139,9 @@ def create_core_widgets(
 
     # Output CSV
     window.file_edit = QtWidgets.QLineEdit()
-    window.file_edit.setPlaceholderText("vrm_log.csv")
+    window.file_edit.setPlaceholderText("Choose a CSV output file")
     window.file_edit.setMinimumWidth(60)
-    window.browse_btn = QtWidgets.QPushButton("Browse")
+    window.browse_btn = QtWidgets.QPushButton("Choose CSV")
 
     # Run actions
     window.start_btn = QtWidgets.QPushButton("Start Logging")
@@ -185,6 +165,28 @@ def create_core_widgets(
     window.value_x = QtWidgets.QLabel("X: --")
     window.value_y = QtWidgets.QLabel("Y: --")
     window.value_z = QtWidgets.QLabel("Z: --")
+
+    window._wire_controls()
+
+
+def create_core_widgets(
+    window: "MainWindow",
+    abs_axis: pg.AxisItem,
+    *,
+    trace_colors: tuple[str, str, str],
+    trace_width: float = 2.2,
+    plot_bg: str = "#FFFFFF",
+    grid_alpha: float = 0.22,
+    axis_pen_color: str = "#6B6562",
+    axis_text_color: str = "#453E3C",
+    label_style: dict[str, str] | None = None,
+    legend_bg: str | None = None,
+    legend_border: str | None = None,
+    legend_text: str | None = None,
+) -> dict[str, str]:
+    """Instantiate and wire the controls and live plot for each design."""
+    create_controls(window)
+    lbl_style = dict(label_style or {"font-size": "11pt", "color": axis_text_color})
 
     # Plot
     window._abs_axis = abs_axis
@@ -218,17 +220,6 @@ def create_core_widgets(
         rateLimit=30,
         slot=window._on_mouse_moved,
     )
-
-    # Wire signals identically to legacy MainWindow
-    window.refresh_btn.clicked.connect(window._refresh_ports)
-    window.connect_btn.clicked.connect(window._connect)
-    window.disconnect_btn.clicked.connect(window._disconnect)
-    window.browse_btn.clicked.connect(window._pick_output_file)
-    window.start_btn.clicked.connect(window._start_logging)
-    window.stop_btn.clicked.connect(window._stop_logging)
-    window.load_ini_btn.clicked.connect(window._load_ini_calibration)
-    window.baseline_btn.clicked.connect(window._take_baseline)
-    window.start_btn.setEnabled(False)
 
     return lbl_style
 

@@ -16,10 +16,32 @@ Lightweight VRM decay logger and live viewer for 3-axis SQUID output, based on V
 - Config persistence in `~/.rapidpy_vrm_config.json`
 - Custom `VRM` icon for app window and compiled executables
 
+## Connecting and choosing a CSV
+
+In hardware mode, launch the logger with the SQUID attached over RS-232.
+The background search tries the saved VRM port, then `squid.port` from
+`RAPID_CONFIG` or `~/.rapid/config.json`, then the remaining serial ports.
+It skips busy ports and ports assigned to other devices. Each port gets at
+most one check within a roughly ten-second search. The console lists outcomes.
+The [shared probe](../rapidpy_common/squid_probe.py) latches count and data
+and requires numeric X-axis replies before connecting and saving the port.
+
+If detection fails, use **Find SQUID** to retry, or **Refresh**, select the
+known port and click **Connect**. Use **Disconnect** before searching again.
+Take a baseline and start logging manually. The former `--autostart` option
+no longer takes readings or starts a run.
+
+The CSV field suggests `VRM_YYYY-MM-DD.csv` using the local date in the
+previous output folder, initially the working directory. Existing names get
+suffixes such as `_2` and `_3`. Type a path or use **Choose CSV** to keep a
+custom name for this session. Only the folder carries over. After midnight,
+**Start Logging** updates an untouched suggestion for the new day.
+
 ## Practice from RAPID
 
 With No-Communication enabled in the main app, open **Diagnostics → VRM Data
-Collection**. The logger supplies a simulated SQUID decay. Take a baseline,
+Collection**. The logger skips serial discovery and suggests the same dated
+name in the output folder supplied by RAPID. Take a simulated baseline,
 start logging, and stop to finalize the CSV and session manifest. Each session
 has its own directory under `SIMULATED` next to the selected CSV path. The
 manifest identifies the source as simulated.
