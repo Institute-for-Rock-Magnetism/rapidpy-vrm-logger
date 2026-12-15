@@ -1,5 +1,7 @@
 # RapidPy VRM Logger
 
+> Part of [RAPID](https://github.com/Institute-for-Rock-Magnetism/RAPID), the IRM 2G SQUID magnetometer software. This repository is pinned in RAPID at `RapidPy/vrm_logger`; build, install and test it from a RAPID checkout ([module repositories](https://github.com/Institute-for-Rock-Magnetism/RAPID/blob/main/docs/MODULE_REPOS.md)). It has its own version and releases. License: GPL-3.0.
+
 Lightweight VRM decay logger and live viewer for 3-axis SQUID output, based on VB6 behavior from `frmSquid.frm` and `frmVRM.frm`.
 
 ## Features
