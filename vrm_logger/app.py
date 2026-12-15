@@ -2034,7 +2034,8 @@ def _parse_cli_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
 
 
 def main() -> int:
-    from rapidpy_common.updates import add_update_button, update_config
+    from rapidpy_common.updates import start_module_updates
+    from . import __version__
     from .updates import busy_reason
 
     cli_args, qt_args = _parse_cli_args(sys.argv[1:])
@@ -2060,8 +2061,6 @@ def main() -> int:
     window = MainWindow(design=selected_design, theme=selected_theme)
     set_app_icon(window, "vrm_icon.png", _assets_dir())
     window.show()
-    updater = add_update_button(
-        window, update_config(vrm=True), busy_reason=lambda: busy_reason(window), allow_install=False,
-    )
-    updater.start()
+    start_module_updates(window, "vrm_logger", "RapidPy VRM Decay Logger", __version__,
+                         busy_reason=lambda: busy_reason(window))
     return app.exec()
