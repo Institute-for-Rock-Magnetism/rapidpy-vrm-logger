@@ -100,7 +100,7 @@ chmod +x build_macos.sh
 ./build_macos.sh
 ```
 
-The build script auto-generates icon assets and uses `assets/vrm_icon.icns` when available.
+The build script uses `assets/vrm_icon.icns` when available.
 
 ### Windows
 
@@ -109,24 +109,17 @@ cd RapidPy\vrm_logger
 build_windows.bat
 ```
 
-The build script auto-generates icon assets and packages with `assets/vrm_icon.ico`.
+The build script packages with `assets/vrm_icon.ico`.
 
 ## Icon Assets
 
-`assets/vrm_icon.svg` is the source of truth for the VRM Logger icon. Run the generator after editing it.
+`assets/vrm_icon.svg` is the source of truth for the VRM Logger icon. After editing it, run this from the [RAPID](https://github.com/Institute-for-Rock-Magnetism/RAPID) repository, which draws the icons for every module. It needs Microsoft Edge or Chrome.
 
 ```bash
-cd RapidPy/vrm_logger
-python tools/generate_icon.py
+python tools/make_app_icons.py vrm_logger
 ```
 
-The generator produces the following files.
-
-- `assets/vrm_icon.png` (1024 × 1024)
-- `assets/vrm_icon.ico` (16, 20, 24, 32, 40, 48, 64, 128, and 256 px)
-- `assets/vrm_icon.icns` (on macOS when `sips` and `iconutil` are available)
-
-If the SVG is missing, the generator uses `assets/vrm_icon_glyph.png`.
+It writes `assets/vrm_icon.png` (1024 × 1024) and `assets/vrm_icon.ico` (16, 20, 24, 32, 40, 48, 64, 128 and 256 px).
 
 ## Calibration Notes
 
