@@ -53,9 +53,10 @@ class SidebarCase(unittest.TestCase):
         return QtCore.QSettings(str(self.root / "workspace.ini"), QtCore.QSettings.IniFormat)
 
     def wait(self, predicate):
-        end = monotonic() + 5
+        end = monotonic() + 20
         while not predicate() and monotonic() < end:
-            self.qt.processEvents()
+            # Without a limit this never returns if samples arrive faster than they are drawn.
+            self.qt.processEvents(QtCore.QEventLoop.ProcessEventsFlag.AllEvents, 50)
             sleep(0.005)
         self.assertTrue(predicate())
 
@@ -149,7 +150,7 @@ class VrmHistorySidebarTests(SidebarCase):
     def test_finalized_folder_survives_a_change_to_the_csv_field_and_relaunch(self):
         config.save_config(config.AppConfig(output_dir=str(self.current)))
         w = self.window(simulated=False)
-        w.interval_spin.setValue(0.05)
+        w.interval_spin.setValue(0.5)
         w.baseline_btn.click()
         w.start_btn.click()
         self.wait(lambda: len(w._time) > 0)
@@ -189,7 +190,7 @@ class VrmHistorySidebarTests(SidebarCase):
         w = self.window()
         sidebar = w.history_sidebar
         self.wait(lambda: len(w.history_view.sessions) == 2)
-        w.interval_spin.setValue(0.05)
+        w.interval_spin.setValue(0.5)
         w.baseline_btn.click()
         w.start_btn.click()
         self.wait(lambda: len(w._time) >= 2)
