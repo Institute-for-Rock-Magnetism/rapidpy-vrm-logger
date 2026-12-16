@@ -175,7 +175,7 @@ class VrmTotalMomentTests(SidebarCase):
 
     def test_simulated_logging_continues_in_same_csv(self):
         w = self.window()
-        w.interval_spin.setValue(0.05)
+        w.interval_spin.setValue(0.5)
         w.baseline_btn.click()
         w.start_btn.click()
         self.wait(lambda: len(w._time) >= 2)
@@ -190,7 +190,7 @@ class VrmTotalMomentTests(SidebarCase):
             self.assertIs(w._thread, thread)
             self.assertTrue(thread.isRunning())
             self.assertIs(w._worker, worker)
-            self.assertEqual(worker._interval_s, 0.05)
+            self.assertEqual(worker._interval_s, 0.5)
             self.assertEqual(w._session_start_epoch, epoch)
             self.assertEqual(w._baseline_raw, baseline)
             self.assertIs(w._csv_handle, handle)

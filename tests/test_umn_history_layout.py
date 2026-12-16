@@ -53,7 +53,7 @@ class UmnHistoryLayoutTests(SidebarCase):
         w = self.window(persist=True)
         other = self.root / "practice"
         w.file_edit.setText(str(other / "trial.csv"))
-        w.interval_spin.setValue(0.05)
+        w.interval_spin.setValue(0.5)
         w.baseline_btn.click()
         w.start_btn.click()
         self.wait(lambda: len(w._time) > 0)
