@@ -4,6 +4,7 @@ import math
 from unittest.mock import patch
 
 from PySide6 import QtWidgets
+import shiboken6
 import sys
 from pathlib import Path
 
@@ -12,7 +13,7 @@ sys.path[:0] = [str(p) for p in Path(__file__).resolve().parents[1:3]]
 
 from rapidpy_common.plots import pg
 from vrm_logger.models import MeasurementSample
-from vrm_logger.designs.umn_soft import DARK_PALETTE, LIGHT_PALETTE
+from vrm_logger.designs.umn_soft import DARK_PALETTE, LIGHT_PALETTE, _LivePlotBody
 
 from test_vrm_history_sidebar import SidebarCase
 
@@ -52,6 +53,29 @@ class VrmTotalMomentTests(SidebarCase):
             self.assertTrue(all(math.isnan(v) for v in values[1:3]))
             self.assertEqual(values[-1], 0)
             self.assertEqual(curve.opts["connect"], "finite")
+
+    def test_moving_the_readouts_leaves_no_record_of_a_deleted_layout_item(self):
+        # PySide kept such a record, and the next QObject created at the same
+        # address crashed the app, for example the thread that Start creates.
+        def registered():
+            return {shiboken6.getCppPointer(o)[0] for o in shiboken6.getAllValidWrappers()
+                    if isinstance(o, QtWidgets.QWidgetItem)}
+
+        before = registered()
+        body = _LivePlotBody()
+        self.addCleanup(self.dispose, body)
+        labels = [QtWidgets.QLabel(name) for name in ("X", "Y", "Z", "Total")]
+        for label in labels:
+            body.add_readout(label)
+        QtWidgets.QVBoxLayout(body).addLayout(body.readouts)  # registers the four items
+        self.assertEqual(len(registered() - before), 4)
+        for width, columns in ((900, 4), (500, 2), (300, 1), (900, 4)):
+            body.resize(width, 200)
+            body.arrange_readouts()
+            self.assertEqual(body._columns, columns)
+            self.assertEqual([body.readouts.getItemPosition(body.readouts.indexOf(label))[:2] for label in labels],
+                             [(i // columns, i % columns) for i in range(4)])
+            self.assertEqual(registered() - before, set())
 
     def test_readouts_fit_with_sidebar_at_minimum_window_size(self):
         w = self.window()

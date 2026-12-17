@@ -1594,15 +1594,28 @@ class _LivePlotBody(QtWidgets.QFrame):
     def __init__(self):
         super().__init__()
         self.readouts = QtWidgets.QGridLayout()
+        self._labels = []
         self._columns = 0
 
+    def add_readout(self, label):
+        self.readouts.addWidget(label, 0, len(self._labels))
+        self._labels.append(label)
+
     def arrange_readouts(self):
-        labels = [self.readouts.itemAt(i).widget() for i in range(self.readouts.count())]
+        labels = self._labels
+        if not labels:
+            return
         count = len(labels) - int(labels[-1].isHidden())
         available = self.width() // 210
         columns = count if available >= count else 2 if count == 4 and available >= 2 else 1
         if columns != self._columns:
             self._columns = columns
+            # Take the old items out first. Adding a label again would delete its
+            # item in C++ while PySide still has it registered (addLayout() and
+            # itemAt() both do that). The next QObject placed at that address,
+            # such as the acquisition thread, then crashes the app.
+            while self.readouts.count():
+                self.readouts.takeAt(0)
             for i, label in enumerate(labels):
                 self.readouts.addWidget(label, i // columns, i % columns)
 
@@ -1983,12 +1996,12 @@ def build_ui(window: "MainWindow", abs_axis: pg.AxisItem) -> DesignHooks:
     value_row = plot_body.readouts
     value_row.setSpacing(8)
     window.value_total = QtWidgets.QLabel()
-    for col, (lbl, obj_name) in enumerate((
+    for lbl, obj_name in (
         (window.value_x, "axisReadoutX"),
         (window.value_y, "axisReadoutY"),
         (window.value_z, "axisReadoutZ"),
         (window.value_total, "axisReadoutTotal"),
-    )):
+    ):
         lbl.setObjectName(obj_name)
         lbl.setFont(mono_val)
         lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignVCenter | QtCore.Qt.AlignmentFlag.AlignLeft)
@@ -1996,7 +2009,7 @@ def build_ui(window: "MainWindow", abs_axis: pg.AxisItem) -> DesignHooks:
             QtWidgets.QSizePolicy.Policy.Ignored,
             QtWidgets.QSizePolicy.Policy.Fixed,
         )
-        value_row.addWidget(lbl, 0, col)
+        plot_body.add_readout(lbl)
     view_layout.addLayout(value_row)
 
     plot_panel = MultiAxisPlotWidget(
