@@ -69,7 +69,7 @@ from rapidpy_common.ui import (
 from rapidpy_common.resources import asset_directory
 from rapidpy_common.paths import absolute_io_path
 from rapidpy_common.safety_ui import LifecycleRunner, ask_close_unverified
-from rapidpy_common.widgets import ContentComboBox
+from rapidpy_common.widgets import ContentComboBox, PathEdit
 
 
 _PLOT_AXIS_PEN = "#5F5154"
@@ -785,14 +785,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.range_fact_spin.setAccessibleName("SQUID range factor multiplier")
         self.range_fact_spin.setToolTip("SQUID range multiplier from Paleomag INI (1e-12 to 1.0)")
 
-        self.ini_path_edit = QtWidgets.QLineEdit()
+        self.ini_path_edit = PathEdit()
         self.ini_path_edit.setPlaceholderText("Path to Paleomag_v3.INI")
         self.ini_path_edit.setAccessibleName("Calibration INI file path")
         self.load_ini_btn = QtWidgets.QPushButton("Load INI")
         self.load_ini_btn.setAccessibleName("Load calibration factors from INI file")
         self.load_ini_btn.setToolTip("Load [MagnetometerCalibration] X/Y/Z and RangeFact from INI")
 
-        self.file_edit = QtWidgets.QLineEdit()
+        self.file_edit = PathEdit()
         self.file_edit.setAccessibleName("CSV output file path")
         self.browse_btn = QtWidgets.QPushButton("Choose CSV")
         self.browse_btn.setAccessibleName("Choose CSV output file path")
